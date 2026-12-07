@@ -348,6 +348,14 @@ function deviceName() {
   return device + ' · ' + browser;
 }
 
+/** Browsername im Format der offiziellen PeerJS-Bibliothek ("chrome", "firefox", "safari"). */
+function peerjsBrowser() {
+  const ua = navigator.userAgent;
+  if (/Firefox\/|FxiOS/.test(ua)) return 'firefox';
+  if (/Safari\//.test(ua) && !/Chrome\/|Chromium|CriOS|Edg\//.test(ua)) return 'safari';
+  return 'chrome';
+}
+
 function fmtBytes(b) {
   if (b < 1024) return b + ' B';
   const u = ['KB', 'MB', 'GB', 'TB']; let v = b, i = -1;
@@ -581,7 +589,11 @@ function connectRelay(code, attempt) {
       try {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
-        sig.send('OFFER', remote, { sdp: { type: 'offer', sdp: pc.localDescription.sdp }, type: 'data', connectionId });
+        // Der Server prüft das Format: Felder wie bei der offiziellen PeerJS-Bibliothek, sonst trennt er sofort.
+        sig.send('OFFER', remote, {
+          sdp: { type: 'offer', sdp: pc.localDescription.sdp }, type: 'data', connectionId,
+          label: connectionId, reliable: true, serialization: 'binary', browser: peerjsBrowser(),
+        });
         setWait(null, 'Warte auf Antwort …');
       } catch (e) { fail('WebRTC-Fehler: ' + e.message); }
     },
@@ -617,8 +629,7 @@ function connectRelay(code, attempt) {
   pc.onicecandidate = e => {
     if (e.candidate && e.candidate.candidate) {
       sig.send('CANDIDATE', remote, {
-        candidate: { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex },
-        type: 'data', connectionId,
+        candidate: e.candidate.toJSON(), type: 'data', connectionId,
       });
     }
   };
