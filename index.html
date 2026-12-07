@@ -1,0 +1,982 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DataTransfer</title>
+<meta name="color-scheme" content="dark light">
+<style>
+  /* ======================================================================
+     Farben (Dark Mode ist Standard, Light Mode folgt dem System)
+     ====================================================================== */
+  :root {
+    --bg: #18181B; --card: #27272A; --border: #3F3F46; --text: #F4F4F5; --text2: #A1A1AA;
+    --hover: #323238; --accent: #6366F1; --accent-hover: #4F46E5; --accent-soft: rgba(99,102,241,.10);
+    --success: #10B981; --danger: #EF4444;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #F4F4F6; --card: #FFFFFF; --border: #E4E4E7; --text: #18181B; --text2: #71717A; --hover: #F0F0F3; }
+  }
+
+  /* ======================================================================
+     Grundlayout
+     ====================================================================== */
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    display: flex; justify-content: center; padding: 24px 16px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app { width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 14px; }
+  header { display: flex; align-items: center; justify-content: space-between; }
+  .brand { font-weight: 700; font-size: 15px; letter-spacing: -.01em; }
+  .view[hidden] { display: none !important; }
+
+  /* ======================================================================
+     Statusanzeige oben rechts
+     ====================================================================== */
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
+    background: var(--card); border: 1px solid var(--border); color: var(--text2); font-size: 12px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text2); }
+  .dot.on { background: var(--success); }
+
+  /* ======================================================================
+     Karten, Text und Icons
+     ====================================================================== */
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 24px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center;
+  }
+  h1 { font-size: 16px; margin: 0; }
+  .muted { color: var(--text2); }
+  .small { font-size: 12px; }
+  .caption { font-size: 11px; font-weight: 700; color: var(--text2); letter-spacing: .04em; }
+  .note { font-size: 12px; color: var(--text2); text-align: center; }
+  .err-text { color: var(--danger); }
+  .detail { font: 11px ui-monospace, Menlo, monospace; color: var(--text2); word-break: break-word; }
+  svg.icon { width: 42px; height: 42px; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  svg.icon.ok { stroke: var(--success); }
+  svg.icon.err { stroke: var(--danger); }
+
+  /* ======================================================================
+     Buttons und Eingabefelder
+     ====================================================================== */
+  button {
+    font: inherit; border-radius: 8px; padding: 9px 16px; cursor: pointer;
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+  }
+  button:hover { background: var(--hover); }
+  button.accent { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }
+  button.accent:hover { background: var(--accent-hover); }
+  button.ghost { background: transparent; color: var(--text2); }
+  button.link { background: none; border: none; color: var(--accent); padding: 2px 6px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 8px; width: 100%; }
+  input[type=text] {
+    flex: 1; min-width: 0; font: 15px ui-monospace, Menlo, monospace; text-transform: uppercase;
+    background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px;
+  }
+  input[type=text]:focus { outline: none; border-color: var(--accent); }
+
+  /* ======================================================================
+     Drop-Zone und Dateiliste
+     ====================================================================== */
+  .drop {
+    width: 100%; min-height: 220px; border: 1.5px dashed var(--border); border-radius: 12px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    cursor: pointer; padding: 20px; transition: border-color .15s, background .15s;
+  }
+  .drop:hover { border-color: var(--text2); }
+  .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .files { width: 100%; display: flex; flex-direction: column; gap: 3px; }
+  .files div { font-size: 12px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ======================================================================
+     Fortschritt
+     ====================================================================== */
+  .percent { font-size: 46px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
+  .bar { width: 100%; height: 8px; border-radius: 999px; background: var(--border); overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width .2s; }
+  .stats { width: 100%; display: flex; justify-content: space-between; color: var(--text2); }
+  .name { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text2); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <span class="brand">DataTransfer</span>
+    <span class="pill"><span class="dot" id="dot"></span><span id="status">Nicht verbunden</span></span>
+  </header>
+
+  <!-- ===================================================================
+       Ansicht: Code eingeben (wenn der Link keinen Code enthält)
+       =================================================================== -->
+  <section class="card view" id="v-code" hidden>
+    <svg class="icon" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></svg>
+    <h1>Verbindungscode eingeben</h1>
+    <div class="row">
+      <input type="text" id="code" placeholder="z. B. K7M-29Q" maxlength="9" autocomplete="off" autocapitalize="characters">
+      <button class="accent" id="btn-connect">Verbinden</button>
+    </div>
+    <div class="small muted" id="code-hint">Den Code zeigt die DataTransfer-App an.</div>
+  </section>
+
+  <!-- ===================================================================
+       Ansicht: Verbinden / Warten
+       =================================================================== -->
+  <section class="card view" id="v-wait" hidden>
+    <svg class="icon" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></svg>
+    <h1 id="wait-title">Verbinde …</h1>
+    <div class="muted" id="wait-text">Direkte, verschlüsselte Verbindung wird aufgebaut.</div>
+  </section>
+
+  <!-- ===================================================================
+       Ansicht: Eingehende Dateien (Download)
+       =================================================================== -->
+  <section class="card view" id="v-offer" hidden>
+    <svg class="icon" viewBox="0 0 24 24"><path d="M12 4v11 M7 10l5 5 5-5 M4 15v4h16v-4"/></svg>
+    <h1>Dateien für dich</h1>
+    <div class="muted" id="offer-size"></div>
+    <div class="files" id="offer-files"></div>
+    <div class="row" style="justify-content:center;margin-top:6px">
+      <button class="ghost" id="btn-reject">Ablehnen</button>
+      <button class="accent" id="btn-accept">Herunterladen</button>
+    </div>
+    <div class="note" id="offer-note"></div>
+  </section>
+
+  <!-- ===================================================================
+       Ansicht: Dateien auswählen (Upload an eine Dateianfrage)
+       =================================================================== -->
+  <section class="card view" id="v-pick" hidden>
+    <div class="drop" id="drop">
+      <svg class="icon" viewBox="0 0 24 24"><path d="M12 15V4 M7 9l5-5 5 5 M4 15v4h16v-4"/></svg>
+      <h1>Dateien hierher ziehen</h1>
+      <div class="muted">oder tippen, um Dateien auszuwählen</div>
+      <button class="link" id="btn-folder">Ordner auswählen …</button>
+    </div>
+    <input type="file" id="pick-files" multiple hidden>
+    <input type="file" id="pick-folder" webkitdirectory multiple hidden>
+    <div class="note">Die Dateien gehen direkt und verschlüsselt an das Gerät, das dir den Link geschickt hat.</div>
+  </section>
+
+  <!-- ===================================================================
+       Ansicht: Fortschritt
+       =================================================================== -->
+  <section class="card view" id="v-progress" hidden>
+    <div class="caption" id="prog-head">WIRD ÜBERTRAGEN</div>
+    <div class="name" id="prog-name">&nbsp;</div>
+    <div class="percent" id="prog-percent">0 %</div>
+    <div class="bar"><div id="prog-bar"></div></div>
+    <div class="stats"><span id="prog-speed">– MB/s</span><span id="prog-eta">Restzeit wird berechnet …</span></div>
+    <div class="small muted" id="prog-detail"></div>
+    <button class="ghost" id="btn-cancel" style="margin-top:6px">Abbrechen</button>
+  </section>
+
+  <!-- ===================================================================
+       Ansicht: Fertig / Fehler
+       =================================================================== -->
+  <section class="card view" id="v-done" hidden>
+    <svg class="icon ok" id="done-ok" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+    <svg class="icon err" id="done-err" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11 M17.5 6.5l-11 11"/></svg>
+    <h1 id="done-title">Fertig</h1>
+    <div class="muted" id="done-text"></div>
+    <div class="detail" id="done-detail"></div>
+    <button class="ghost" id="btn-retry" hidden>Erneut versuchen</button>
+    <button class="accent" id="btn-lan" hidden>Im selben WLAN? Direkt verbinden</button>
+  </section>
+
+  <div class="note">Ende-zu-Ende-verschlüsselt (WebRTC/DTLS) · direkt von Gerät zu Gerät · keine Cloud</div>
+</div>
+
+<script>
+'use strict';
+
+// ======================================================================
+// Konfiguration
+// ======================================================================
+
+/** Wird von der App beim Ausliefern auf true gesetzt → direkte Verbindung im WLAN möglich. */
+const SERVED_BY_APP = /*APP*/false;
+
+/** Öffentlicher PeerJS-Vermittlungsserver (nur für Verbindungsdaten, nie für Dateien). */
+const SIGNAL_HOST = '0.peerjs.com';
+
+/** STUN-Server: helfen beim Finden der eigenen öffentlichen Adresse. */
+const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+
+const CHUNK = 64 * 1024;                 // Größe eines Datenblocks
+const HIGH_WATER = 8 * 1024 * 1024;      // ab so vielen Bytes im Sendepuffer pausieren
+const WINDOW = 16 * 1024 * 1024;         // max. unbestätigte Bytes unterwegs
+const ACK_EVERY = 1024 * 1024;           // Empfänger bestätigt alle 1 MB
+const MEMORY_WARN = 1024 * 1024 * 1024;  // ab 1 GB Hinweis beim Speicher-Fallback
+const RELAY_ATTEMPTS = 3;                // Versuche beim Vermittlungsserver
+const LAN_TIMEOUT_MS = 10000;            // max. Dauer der WLAN-Direktverbindung
+const TOTAL_TIMEOUT_MS = 45000;          // max. Dauer des gesamten Verbindungsaufbaus
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+// ======================================================================
+// SHA-256 (fortlaufend berechnet, damit auch riesige Dateien geprüft werden können)
+// ======================================================================
+
+const K = new Int32Array([
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+
+class Sha256 {
+  constructor() {
+    this.h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+    this.buf = new Uint8Array(64); this.bufLen = 0; this.len = 0; this.w = new Int32Array(64);
+  }
+
+  /** Fügt weitere Bytes hinzu. */
+  update(data) {
+    let i = 0;
+    this.len += data.length;
+    // Angefangenen Block aus dem letzten Aufruf auffüllen.
+    if (this.bufLen > 0) {
+      const take = Math.min(64 - this.bufLen, data.length);
+      this.buf.set(data.subarray(0, take), this.bufLen);
+      this.bufLen += take; i = take;
+      if (this.bufLen === 64) { this.block(this.buf, 0); this.bufLen = 0; }
+    }
+    // Volle Blöcke direkt verarbeiten, den Rest für später merken.
+    for (; i + 64 <= data.length; i += 64) this.block(data, i);
+    if (i < data.length) { this.buf.set(data.subarray(i), 0); this.bufLen = data.length - i; }
+  }
+
+  /** Verarbeitet einen 64-Byte-Block. */
+  block(d, o) {
+    const w = this.w, h = this.h;
+    for (let t = 0; t < 16; t++) { const j = o + t * 4; w[t] = (d[j] << 24) | (d[j + 1] << 16) | (d[j + 2] << 8) | d[j + 3]; }
+    for (let t = 16; t < 64; t++) {
+      const x = w[t - 15], y = w[t - 2];
+      const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+      const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+    }
+    let a = h[0], b = h[1], c = h[2], dd = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (let t = 0; t < 64; t++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (hh + S1 + ch + K[t] + w[t]) | 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) | 0;
+      hh = g; g = f; f = e; e = (dd + t1) | 0; dd = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += dd; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+  }
+
+  /** Schließt die Berechnung ab und liefert die Prüfsumme als Hex-Text. */
+  hex() {
+    const tail = new Uint8Array(this.bufLen < 56 ? 64 : 128);
+    tail.set(this.buf.subarray(0, this.bufLen));
+    tail[this.bufLen] = 0x80;
+    const bits = this.len * 8;
+    const dv = new DataView(tail.buffer);
+    dv.setUint32(tail.length - 8, Math.floor(bits / 0x100000000));
+    dv.setUint32(tail.length - 4, bits >>> 0);
+    this.block(tail, 0);
+    if (tail.length === 128) this.block(tail, 64);
+    return Array.from(this.h, x => x.toString(16).padStart(8, '0')).join('');
+  }
+}
+
+// ======================================================================
+// Hilfsfunktionen
+// ======================================================================
+
+const $ = id => document.getElementById(id);
+
+/** Zeigt genau eine Ansicht an (z. B. 'wait' → #v-wait). */
+function show(view) {
+  for (const v of document.querySelectorAll('.view')) v.hidden = v.id !== 'v-' + view;
+}
+
+/** Setzt die Statusanzeige oben rechts. */
+function setStatus(text, on) { $('status').textContent = text; $('dot').classList.toggle('on', !!on); }
+
+/** Setzt den Text in der Warte-Ansicht. */
+function setWait(title, text) {
+  if (title != null) $('wait-title').textContent = title;
+  if (text != null) $('wait-text').textContent = text;
+}
+
+/** Zufällige Zeichenkette für IDs. */
+function rand(n) {
+  const a = new Uint32Array(n); crypto.getRandomValues(a);
+  return Array.from(a, x => ALPHABET[x % ALPHABET.length]).join('').toLowerCase();
+}
+
+/** Macht aus einer Eingabe (Code oder ganzer Link) einen gültigen Code, sonst null. */
+function normalizeCode(s) {
+  s = (s || '').trim();
+  const h = s.lastIndexOf('#'); if (h >= 0) s = s.slice(h + 1);
+  const at = s.indexOf('@'); if (at >= 0) s = s.slice(0, at);   // "@" + WLAN-Adresse der App abschneiden
+  s = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (s.length !== 6) return null;
+  for (const c of s) if (!ALPHABET.includes(c)) return null;
+  return s;
+}
+
+function prettyCode(c) { return c.slice(0, 3) + '-' + c.slice(3); }
+
+/** Liest die WLAN-Adresse der App aus dem Link ("#CODE@192.168.0.5:51234"), sonst null. */
+function parseLanHint(hash) {
+  const m = (hash || '').match(/@([0-9.]+:[0-9]+)$/);
+  return m ? m[1] : null;
+}
+
+/** Kurzer Gerätename für die Empfängerliste der App, z. B. "iPhone · Safari". */
+function deviceName() {
+  const ua = navigator.userAgent;
+  const device = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android'
+    : /Macintosh|Mac OS/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows-PC' : /Linux/.test(ua) ? 'Linux' : 'Gerät';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\/|FxiOS/.test(ua) ? 'Firefox' : /Chrome\/|CriOS/.test(ua) ? 'Chrome'
+    : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  return device + ' · ' + browser;
+}
+
+function fmtBytes(b) {
+  if (b < 1024) return b + ' B';
+  const u = ['KB', 'MB', 'GB', 'TB']; let v = b, i = -1;
+  do { v /= 1024; i++; } while (v >= 1024 && i < u.length - 1);
+  return v.toLocaleString('de-DE', { maximumFractionDigits: v >= 100 ? 0 : 1 }) + ' ' + u[i];
+}
+
+function fmtSpeed(bps) {
+  const mb = bps / 1048576;
+  if (mb < 0.1) return Math.round(bps / 1024) + ' KB/s';
+  return mb.toLocaleString('de-DE', { maximumFractionDigits: mb >= 100 ? 0 : 1 }) + ' MB/s';
+}
+
+function fmtTime(s) {
+  if (s < 0 || !isFinite(s)) return '–';
+  s = Math.round(s);
+  if (s < 60) return s + ' s';
+  if (s < 3600) return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') + ' min';
+  return Math.floor(s / 3600) + ' h ' + String(Math.floor((s % 3600) / 60)).padStart(2, '0') + ' min';
+}
+
+function filesLabel(n) { return n === 1 ? '1 Datei' : n + ' Dateien'; }
+
+/** Zerlegt einen fremden Pfad in sichere Teile (kein "..", keine ungültigen Zeichen). */
+function safeParts(path) {
+  return path.split(/[\/\\]/).map(p => p.trim()).filter(p => p && p !== '.' && p !== '..')
+    .map(p => p.replace(/[\x00-\x1f<>:"|?*]/g, '_'));
+}
+
+/** Zeigt die ersten Dateien einer Liste an. */
+function renderFileList(el, files) {
+  el.textContent = '';
+  files.slice(0, 5).forEach(f => {
+    const d = document.createElement('div');
+    d.textContent = f.path + '  ·  ' + fmtBytes(f.size);
+    el.appendChild(d);
+  });
+  if (files.length > 5) {
+    const d = document.createElement('div');
+    d.textContent = '… und ' + (files.length - 5) + ' weitere';
+    el.appendChild(d);
+  }
+}
+
+/** Fehler, bei dem kein weiterer Verbindungsweg versucht werden soll. */
+function fatalError(message) { const e = new Error(message); e.fatal = true; return e; }
+
+// ======================================================================
+// Zustand
+// ======================================================================
+
+const S = {
+  code: null, lan: parseLanHint(location.hash), sig: null, pc: null, dc: null,
+  connected: false, finished: false, timer: null,
+  queue: Promise.resolve(),
+  prog: { total: 0, done: 0, count: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: 0, interval: null },
+  rx: { files: [], total: 0, mode: 'memory', fileHandle: null, dir: null, cur: null, received: 0, lastAck: 0, bad: false },
+  tx: { files: [], sent: 0, acked: 0, waiter: null, started: false },
+};
+
+// ======================================================================
+// Vermittlungsserver (PeerJS-Protokoll über WebSocket)
+// ======================================================================
+
+class Signal {
+  /**
+   * @param id       eigene ID am Server
+   * @param handlers { open(), message(type, src, payload), error(detail) }
+   */
+  constructor(id, handlers) {
+    this.h = handlers; this.closed = false;
+    this.ws = new WebSocket(`wss://${SIGNAL_HOST}/peerjs?key=peerjs&id=${id}&token=${rand(10)}&version=1.5.4`);
+    this.ws.onmessage = e => {
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.type === 'OPEN') this.h.open();
+      else if (m.type === 'HEARTBEAT') { /* Antwort auf unseren Herzschlag */ }
+      else if (m.type === 'ID-TAKEN' || m.type === 'ERROR' || m.type === 'INVALID-KEY') {
+        this.fail(m.type + (m.payload && m.payload.msg ? ': ' + m.payload.msg : ''));
+      }
+      else this.h.message(m.type, m.src, m.payload || {});
+    };
+    // Ein Fehler kommt immer zusammen mit "close" – erst dort steht der Fehlercode.
+    this.ws.onerror = () => { this.hadError = true; };
+    this.ws.onclose = e => this.fail((this.hadError ? 'Verbindungsfehler' : 'Verbindung geschlossen')
+      + ' (WebSocket-Code ' + e.code + (e.reason ? ', ' + e.reason : '') + ')');
+    // Der Server trennt Clients, die sich 60 s lang nicht melden.
+    this.hb = setInterval(() => this.raw({ type: 'HEARTBEAT' }), 5000);
+  }
+  raw(o) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
+  send(type, dst, payload) { this.raw({ type, dst, payload }); }
+  /** Meldet einen Fehler genau einmal und schließt die Verbindung. */
+  fail(detail) { if (this.closed) return; this.close(); this.h.error(detail); }
+  close() { this.closed = true; clearInterval(this.hb); try { this.ws.close(); } catch {} }
+}
+
+// ======================================================================
+// WebRTC-Verbindung
+// ======================================================================
+
+/**
+ * Legt eine neue WebRTC-Verbindung mit DataChannel an.
+ * @param onEarlyFail wird aufgerufen, wenn der Aufbau scheitert, bevor der Kanal offen war
+ * @returns {{pc: RTCPeerConnection, dc: RTCDataChannel, opened: Promise}}
+ */
+function setupPeer(onEarlyFail) {
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const dc = pc.createDataChannel('dta', { ordered: true });
+  dc.binaryType = 'arraybuffer';
+  dc.bufferedAmountLowThreshold = 1024 * 1024;
+  S.pc = pc; S.dc = dc;
+
+  const opened = new Promise(resolve => {
+    dc.onopen = () => {
+      if (S.pc !== pc) return;
+      S.connected = true; clearTimeout(S.timer);
+      setStatus('Verbunden', true);
+      setWait('Verbunden', 'Warte auf die Gegenseite …');
+      resolve();
+    };
+  });
+  pc.onconnectionstatechange = () => {
+    if (S.pc !== pc || pc.connectionState !== 'failed') return;
+    if (S.connected) fail('Die Verbindung ist abgebrochen.');
+    else onEarlyFail('Keine direkte Verbindung möglich (Firewall oder strenges NAT).');
+  };
+  dc.onclose = () => { if (S.pc === pc && S.connected && !S.finished) fail('Die Verbindung wurde getrennt.'); };
+  dc.onbufferedamountlow = () => wake();
+  dc.onmessage = e => {
+    if (S.pc !== pc) return;
+    const data = e.data;
+    // Bestätigungen sofort verarbeiten (Flusskontrolle), alles andere der Reihe nach.
+    if (typeof data === 'string' && data.startsWith('{"t":"prog"')) { handle(data); return; }
+    S.queue = S.queue.then(() => handle(data)).catch(err => fail('Fehler: ' + (err && err.message || err)));
+  };
+  return { pc, dc, opened };
+}
+
+/** Schließt die aktuelle WebRTC-Verbindung (z. B. bevor ein anderer Weg versucht wird). */
+function resetPeer() {
+  const pc = S.pc;
+  S.pc = null; S.dc = null; S.connected = false;
+  try { if (pc) pc.close(); } catch {}
+}
+
+/** Baut die Verbindung auf: zuerst direkt im WLAN (falls möglich), sonst über den Vermittlungsserver. */
+async function connect(code) {
+  S.code = code;
+  history.replaceState(null, '', '#' + code + (S.lan ? '@' + S.lan : ''));
+  show('wait');
+  setWait('Verbinde mit ' + prettyCode(code) + ' …', 'Direkte, verschlüsselte Verbindung wird aufgebaut.');
+  setStatus('Verbinde …');
+  S.timer = setTimeout(() => {
+    if (!S.connected) fail('Keine Verbindung möglich. Stimmt der Code und ist die Freigabe noch offen?');
+  }, TOTAL_TIMEOUT_MS);
+
+  if (SERVED_BY_APP) {
+    try {
+      await connectLan(code);
+      return;
+    } catch (e) {
+      if (S.finished) return;
+      if (e.fatal) { fail(e.message); return; }
+      // Kein Problem: dann über den Vermittlungsserver versuchen.
+      console.warn('WLAN-Direktverbindung fehlgeschlagen:', e.message);
+      resetPeer();
+    }
+  }
+  connectRelay(code, 1);
+}
+
+/** Weg 1: Verbindungsdaten direkt mit der App im WLAN austauschen (kein Internet nötig). */
+async function connectLan(code) {
+  setWait(null, 'Verbinde direkt im WLAN …');
+  let earlyFail;
+  const failed = new Promise((_, reject) => {
+    earlyFail = msg => reject(new Error(msg));
+    setTimeout(() => reject(new Error('Zeitüberschreitung im WLAN')), LAN_TIMEOUT_MS);
+  });
+  failed.catch(() => {});   // späte Ablehnung nach Erfolg nicht als Fehler melden
+  const { pc, opened } = setupPeer(msg => earlyFail(msg));
+
+  // Eigene Adressen (ICE-Kandidaten) sammeln – höchstens 2,5 s.
+  const candidates = [];
+  const gathered = new Promise(resolve => {
+    pc.onicecandidate = e => {
+      if (e.candidate && e.candidate.candidate) {
+        candidates.push({ candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex });
+      } else if (!e.candidate) resolve();
+    };
+    setTimeout(resolve, 2500);
+  });
+  await pc.setLocalDescription(await pc.createOffer());
+  await gathered;
+
+  // Angebot an die App schicken, Antwort übernehmen.
+  let resp;
+  try {
+    resp = await fetch('/api/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, sdp: pc.localDescription.sdp, candidates }),
+    });
+  } catch (e) {
+    throw new Error('App im WLAN nicht erreichbar');
+  }
+  if (resp.status === 404) throw fatalError('Diese Freigabe ist nicht mehr aktiv. Lass dir einen neuen Link geben.');
+  if (resp.status === 409) throw fatalError('Gerade ist schon jemand anderes verbunden. Versuch es gleich noch einmal.');
+  if (!resp.ok) throw new Error('WLAN-Verbindung fehlgeschlagen (HTTP ' + resp.status + ')');
+  const answer = await resp.json();
+  await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+  for (const c of answer.candidates || []) pc.addIceCandidate(c).catch(() => {});
+
+  setWait(null, 'Baue direkte Verbindung auf …');
+  await Promise.race([opened, failed]);
+}
+
+/** Weg 2: Verbindungsdaten über den öffentlichen Vermittlungsserver austauschen. */
+function connectRelay(code, attempt) {
+  setWait(null, attempt > 1
+    ? `Vermittlungsserver antwortet nicht – Versuch ${attempt} von ${RELAY_ATTEMPTS} …`
+    : 'Verbinde über den Vermittlungsserver …');
+
+  const remote = 'dta-' + code.toLowerCase();
+  const connectionId = 'dc_' + rand(10);
+  const { pc } = setupPeer(msg => fail(msg));
+  let remoteSet = false;
+  const pending = [];
+
+  const sig = new Signal('dta-w-' + rand(12), {
+    open: async () => {
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sig.send('OFFER', remote, { sdp: { type: 'offer', sdp: pc.localDescription.sdp }, type: 'data', connectionId });
+        setWait(null, 'Warte auf Antwort …');
+      } catch (e) { fail('WebRTC-Fehler: ' + e.message); }
+    },
+    message: (type, src, p) => {
+      if (src !== remote || S.sig !== sig) return;
+      if (type === 'ANSWER' && p.sdp) {
+        pc.setRemoteDescription({ type: 'answer', sdp: p.sdp.sdp || p.sdp })
+          .then(() => { remoteSet = true; pending.splice(0).forEach(c => pc.addIceCandidate(c).catch(() => {})); })
+          .catch(() => fail('Die Verbindung konnte nicht aufgebaut werden.'));
+        setWait(null, 'Baue direkte Verbindung auf …');
+      } else if (type === 'CANDIDATE' && p.candidate && p.candidate.candidate) {
+        const c = { candidate: p.candidate.candidate, sdpMid: p.candidate.sdpMid, sdpMLineIndex: p.candidate.sdpMLineIndex };
+        if (remoteSet) pc.addIceCandidate(c).catch(() => {}); else pending.push(c);
+      } else if (type === 'EXPIRE' && !S.connected) {
+        fail('Unter diesem Code ist gerade niemand erreichbar. Ist die Freigabe noch offen?');
+      } else if (type === 'LEAVE' && !S.connected) {
+        fail('Die Gegenseite hat die Freigabe beendet.');
+      }
+    },
+    error: detail => {
+      if (S.sig !== sig || S.connected || S.finished) return;
+      if (attempt < RELAY_ATTEMPTS) {
+        // Kurz warten und mit neuer Verbindung erneut versuchen.
+        resetPeer();
+        setTimeout(() => { if (!S.finished) connectRelay(code, attempt + 1); }, 1500 * attempt);
+      } else {
+        fail('Der Vermittlungsserver ist nicht erreichbar. Prüfe die Internetverbindung dieses Geräts.', detail);
+      }
+    },
+  });
+  S.sig = sig;
+
+  pc.onicecandidate = e => {
+    if (e.candidate && e.candidate.candidate) {
+      sig.send('CANDIDATE', remote, {
+        candidate: { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex },
+        type: 'data', connectionId,
+      });
+    }
+  };
+}
+
+/** Schickt eine Steuernachricht an die Gegenseite. */
+function send(obj) { if (S.dc && S.dc.readyState === 'open') S.dc.send(JSON.stringify(obj)); }
+
+// ======================================================================
+// Protokoll: eingehende Nachrichten
+// ======================================================================
+
+async function handle(data) {
+  if (S.finished) return;
+  if (typeof data !== 'string') return rxChunk(new Uint8Array(data));
+  const m = JSON.parse(data);
+  switch (m.t) {
+    case 'hello':
+      send({ t: 'peer', name: deviceName() });   // für die Empfängerliste der App
+      if (m.role === 'send') setWait(null, 'Warte auf die Dateiliste …');
+      else if (m.role === 'receive') showPick();
+      break;
+    case 'manifest': showOffer(m); break;
+    case 'accept': txStart(); break;                      // bewusst nicht awaiten
+    case 'reject': finish(false, 'Die Gegenseite hat die Übertragung abgelehnt.'); break;
+    case 'prog':
+      S.tx.acked = Math.max(S.tx.acked, m.bytes || 0);
+      if (S.tx.started) S.prog.done = Math.max(S.prog.done, S.tx.acked);
+      wake();
+      break;
+    case 'file': await rxOpen(m); break;
+    case 'eof': await rxClose(m); break;
+    case 'done': await rxDone(); break;
+    case 'ack':
+      if (m.ok) S.prog.done = S.prog.total;
+      finish(!!m.ok, m.ok ? 'Alle Dateien wurden übertragen.' : 'Beim Empfänger stimmte eine Prüfsumme nicht – bitte erneut senden.');
+      break;
+    case 'cancel': finish(false, 'Die Gegenseite hat die Übertragung abgebrochen.'); break;
+  }
+}
+
+// ======================================================================
+// Empfangen (Download)
+// ======================================================================
+
+/** Zeigt die angebotenen Dateien an. */
+function showOffer(m) {
+  S.rx.files = m.files.map(f => ({ path: String(f.path), size: Number(f.size) }));
+  S.rx.total = S.rx.files.reduce((a, f) => a + f.size, 0);
+  $('offer-size').textContent = filesLabel(S.rx.files.length) + ' · ' + fmtBytes(S.rx.total);
+  renderFileList($('offer-files'), S.rx.files);
+
+  // Hinweis, wie gespeichert wird (direkt auf die Festplatte oder erst am Ende).
+  const canStream = (S.rx.files.length === 1 && window.showSaveFilePicker) || (S.rx.files.length > 1 && window.showDirectoryPicker);
+  $('offer-note').textContent = canStream
+    ? (S.rx.files.length > 1 ? 'Du wählst gleich einen Ordner – die Dateien werden direkt dorthin gespeichert.' : 'Die Datei wird direkt auf deine Festplatte geschrieben.')
+    : (S.rx.total > MEMORY_WARN
+        ? 'Hinweis: Dieser Browser speichert erst am Ende. Für sehr große Dateien Chrome oder Edge am Computer verwenden.'
+        : 'Die Dateien werden nach der Übertragung gespeichert.');
+  show('offer');
+}
+
+$('btn-accept').onclick = async () => {
+  const rx = S.rx;
+  // Speicherort wählen lassen, falls der Browser direktes Schreiben kann.
+  try {
+    if (rx.files.length === 1 && window.showSaveFilePicker) {
+      rx.fileHandle = await window.showSaveFilePicker({ suggestedName: safeParts(rx.files[0].path).pop() || 'datei' });
+      rx.mode = 'file';
+    } else if (rx.files.length > 1 && window.showDirectoryPicker) {
+      rx.dir = await window.showDirectoryPicker({ mode: 'readwrite' });
+      rx.mode = 'dir';
+    } else {
+      rx.mode = 'memory';
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;   // Dialog abgebrochen
+    rx.mode = 'memory';
+  }
+  $('btn-accept').disabled = true; $('btn-reject').disabled = true;
+  startProgress(false, rx.total, rx.files.length);
+  send({ t: 'accept' });
+};
+$('btn-reject').onclick = () => { send({ t: 'reject' }); finish(false, 'Übertragung abgelehnt.'); };
+
+/** Liefert einen freien Dateinamen im Ordner ("foto (1).jpg", falls vorhanden). */
+async function uniqueFileHandle(dir, name) {
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
+  for (let k = 0; ; k++) {
+    const candidate = k === 0 ? name : `${base} (${k})${ext}`;
+    try { await dir.getFileHandle(candidate); } catch { return dir.getFileHandle(candidate, { create: true }); }
+  }
+}
+
+/** Beginnt eine neue Datei. */
+async function rxOpen(m) {
+  const rx = S.rx;
+  const f = rx.files[m.i];
+  if (!f) throw new Error('Unerwartete Datei');
+  rx.cur = { path: f.path, size: f.size, hash: new Sha256(), chunks: [], writable: null };
+  if (rx.mode === 'file') {
+    rx.cur.writable = await rx.fileHandle.createWritable();
+  } else if (rx.mode === 'dir') {
+    const parts = safeParts(f.path);
+    const name = parts.pop() || 'datei';
+    let dir = rx.dir;
+    for (const p of parts) dir = await dir.getDirectoryHandle(p, { create: true });
+    rx.cur.writable = await (await uniqueFileHandle(dir, name)).createWritable();
+  }
+  S.prog.index = m.i; S.prog.name = f.path;
+}
+
+/** Schreibt einen empfangenen Block und bestätigt regelmäßig den Stand. */
+async function rxChunk(bytes) {
+  const rx = S.rx;
+  if (!rx.cur) throw new Error('Daten ohne Datei');
+  rx.cur.hash.update(bytes);
+  if (rx.cur.writable) await rx.cur.writable.write(bytes);
+  else rx.cur.chunks.push(bytes);
+  rx.received += bytes.length;
+  S.prog.done = rx.received;
+  if (rx.received - rx.lastAck >= ACK_EVERY) { rx.lastAck = rx.received; send({ t: 'prog', bytes: rx.received }); }
+}
+
+/** Schließt eine Datei ab und prüft die Prüfsumme. */
+async function rxClose(m) {
+  const rx = S.rx, cur = rx.cur;
+  if (!cur) throw new Error('Dateiende ohne Datei');
+  const ok = cur.hash.hex() === String(m.sha256).toLowerCase();
+  if (cur.writable) {
+    await cur.writable.close();
+  } else if (ok) {
+    // Speicher-Fallback: Datei als normalen Download anbieten.
+    const blob = new Blob(cur.chunks);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = safeParts(cur.path).join('_') || 'datei';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  if (!ok) rx.bad = true;
+  rx.cur = null;
+}
+
+/** Alle Dateien sind da: Ergebnis an den Sender melden. */
+async function rxDone() {
+  const rx = S.rx;
+  send({ t: 'prog', bytes: rx.received });
+  send({ t: 'ack', ok: !rx.bad });
+  finish(!rx.bad, rx.bad ? 'Mindestens eine Datei kam beschädigt an und wurde verworfen.' : 'Alle Dateien wurden gespeichert.');
+}
+
+// ======================================================================
+// Senden (Upload an eine Dateianfrage)
+// ======================================================================
+
+function showPick() {
+  show('pick');
+  setStatus('Verbunden', true);
+}
+
+$('drop').onclick = e => { if (e.target.id !== 'btn-folder') $('pick-files').click(); };
+$('btn-folder').onclick = e => { e.stopPropagation(); $('pick-folder').click(); };
+$('pick-files').onchange = e => offerFiles([...e.target.files].map(f => ({ file: f, path: f.name })));
+$('pick-folder').onchange = e => offerFiles([...e.target.files].map(f => ({ file: f, path: f.webkitRelativePath || f.name })));
+
+const drop = $('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = async e => {
+  e.preventDefault(); drop.classList.remove('over');
+  // Einträge sofort auslesen – das DataTransfer-Objekt ist nach dem Event ungültig.
+  const entries = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  const plain = [...e.dataTransfer.files];
+  const out = [];
+  if (entries.length) { for (const en of entries) await walkEntry(en, '', out); }
+  else plain.forEach(f => out.push({ file: f, path: f.name }));
+  offerFiles(out);
+};
+
+/** Durchsucht einen hineingezogenen Ordner rekursiv. */
+async function walkEntry(entry, prefix, out) {
+  if (entry.isFile) {
+    const f = await new Promise((res, rej) => entry.file(res, rej));
+    if (f.name !== '.DS_Store') out.push({ file: f, path: prefix + entry.name });
+  } else if (entry.isDirectory) {
+    const reader = entry.createReader();
+    let batch;
+    do {
+      batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+      for (const child of batch) await walkEntry(child, prefix + entry.name + '/', out);
+    } while (batch.length);
+  }
+}
+
+/** Bietet die gewählten Dateien der Gegenseite an. */
+function offerFiles(list) {
+  if (!list.length || S.tx.files.length) return;
+  S.tx.files = list;
+  const total = list.reduce((a, f) => a + f.file.size, 0);
+  send({ t: 'manifest', files: list.map(f => ({ path: f.path, size: f.file.size })), total });
+  show('wait');
+  setWait(filesLabel(list.length) + ' · ' + fmtBytes(total), 'Warte auf Bestätigung …');
+}
+
+/** Weckt den Sendevorgang auf (Puffer leer oder neue Bestätigung). */
+function wake() { const w = S.tx.waiter; S.tx.waiter = null; if (w) w(); }
+
+/** Wartet, bis Sendepuffer und Bestätigungsfenster wieder Platz haben. */
+async function waitCapacity() {
+  while (!S.finished && (S.dc.bufferedAmount > HIGH_WATER || S.tx.sent - S.tx.acked > WINDOW)) {
+    await new Promise(res => { S.tx.waiter = res; setTimeout(res, 50); });
+  }
+}
+
+/** Sendet alle Dateien blockweise. */
+async function txStart() {
+  const tx = S.tx;
+  if (tx.started || !tx.files.length) return;
+  tx.started = true;
+  const total = tx.files.reduce((a, f) => a + f.file.size, 0);
+  startProgress(true, total, tx.files.length);
+  try {
+    for (let i = 0; i < tx.files.length; i++) {
+      const { file, path } = tx.files[i];
+      S.prog.index = i; S.prog.name = path;
+      send({ t: 'file', i, path, size: file.size });
+      const hash = new Sha256();
+      // In 1-MB-Stücken lesen und in 64-KB-Blöcken senden.
+      for (let off = 0; off < file.size; ) {
+        const slice = new Uint8Array(await file.slice(off, off + 1024 * 1024).arrayBuffer());
+        for (let p = 0; p < slice.length; p += CHUNK) {
+          const part = slice.subarray(p, Math.min(p + CHUNK, slice.length));
+          await waitCapacity();
+          if (S.finished) return;
+          S.dc.send(part);
+          hash.update(part);
+          tx.sent += part.length;
+        }
+        off += slice.length;
+      }
+      send({ t: 'eof', i, sha256: hash.hex() });
+    }
+    send({ t: 'done' });
+  } catch (e) {
+    fail('Fehler beim Lesen der Datei: ' + (e && e.message || e));
+  }
+}
+
+// ======================================================================
+// Fortschrittsanzeige
+// ======================================================================
+
+function startProgress(sending, total, count) {
+  const p = S.prog;
+  Object.assign(p, { total, count, done: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: performance.now() });
+  $('prog-head').textContent = sending ? 'WIRD GESENDET' : 'WIRD EMPFANGEN';
+  show('progress');
+  clearInterval(p.interval);
+  p.interval = setInterval(renderProgress, 200);
+  renderProgress();
+}
+
+function renderProgress() {
+  const p = S.prog;
+  // Geschwindigkeit als gleitender Mittelwert, damit die Anzeige nicht springt.
+  const now = performance.now(), dt = (now - p.lastTime) / 1000;
+  if (dt >= 0.2) {
+    const cur = Math.max(0, p.done - p.lastBytes) / dt;
+    p.speed = p.speed ? p.speed * 0.75 + cur * 0.25 : cur;
+    p.lastBytes = p.done; p.lastTime = now;
+  }
+  const f = p.total > 0 ? Math.min(1, p.done / p.total) : (p.done > 0 ? 1 : 0);
+  $('prog-percent').textContent = Math.floor(f * 100) + ' %';
+  $('prog-bar').style.width = (f * 100).toFixed(2) + '%';
+  if (p.speed > 1) {
+    $('prog-speed').textContent = fmtSpeed(p.speed);
+    $('prog-eta').textContent = 'noch ' + fmtTime((p.total - p.done) / p.speed);
+  }
+  $('prog-name').textContent = p.name || '\u00a0';
+  $('prog-detail').textContent = (p.count > 1 ? `Datei ${p.index + 1} von ${p.count} · ` : '') + fmtBytes(p.done) + ' von ' + fmtBytes(p.total);
+}
+
+$('btn-cancel').onclick = () => fail('Übertragung abgebrochen.');
+
+// ======================================================================
+// Ende
+// ======================================================================
+
+/**
+ * Zeigt das Ergebnis an und räumt auf.
+ * @param ok      true bei Erfolg
+ * @param message Text für die Anzeige
+ * @param detail  optionales technisches Detail (klein darunter)
+ */
+function finish(ok, message, detail) {
+  if (S.finished) return;
+  S.finished = true;
+  clearTimeout(S.timer);
+  clearInterval(S.prog.interval);
+  if (ok) renderProgress();
+  $('done-ok').style.display = ok ? '' : 'none';
+  $('done-err').style.display = ok ? 'none' : '';
+  $('done-title').textContent = ok ? 'Fertig' : 'Nicht abgeschlossen';
+  $('done-text').textContent = message;
+  $('done-detail').textContent = detail ? 'Details: ' + detail : '';
+  // "Erneut versuchen" nur, wenn noch gar keine Daten geflossen sind.
+  $('btn-retry').hidden = ok || !S.code || S.tx.started || S.rx.received > 0;
+  // Über den Server ging es nicht, aber der Link kennt die WLAN-Adresse der App: Wechsel anbieten.
+  $('btn-lan').hidden = ok || SERVED_BY_APP || !S.lan || S.tx.started || S.rx.received > 0;
+  show('done');
+  setStatus(ok ? 'Abgeschlossen' : 'Getrennt', false);
+  // Offene Schreibvorgänge verwerfen.
+  if (S.rx.cur && S.rx.cur.writable) S.rx.cur.writable.abort().catch(() => {});
+  setTimeout(() => {
+    try { if (S.sig) S.sig.close(); } catch {}
+    try { if (S.pc) S.pc.close(); } catch {}
+  }, 1000);
+}
+
+/** Beendet mit Fehler und informiert die Gegenseite. */
+function fail(message, detail) {
+  if (S.finished) return;
+  try { send({ t: 'cancel' }); } catch {}
+  finish(false, message, detail);
+}
+
+$('btn-retry').onclick = () => location.reload();
+$('btn-lan').onclick = () => { location.href = 'http://' + S.lan + '/#' + S.code; };
+
+// Warnung beim Schließen, solange eine Übertragung läuft.
+window.addEventListener('beforeunload', e => {
+  if (S.connected && !S.finished && (S.tx.started || S.rx.received > 0)) { e.preventDefault(); e.returnValue = ''; }
+});
+
+// ======================================================================
+// Start
+// ======================================================================
+
+(function init() {
+  if (!window.RTCPeerConnection) {
+    finish(false, 'Dieser Browser unterstützt keine direkten Verbindungen (WebRTC). Bitte einen aktuellen Browser verwenden.');
+    return;
+  }
+  // Code aus dem Link (#K7M29Q) – sonst Eingabefeld zeigen.
+  const code = normalizeCode(location.hash);
+  if (code) { connect(code); return; }
+  show('code');
+  const go = () => {
+    const c = normalizeCode($('code').value);
+    if (!c) { $('code-hint').textContent = 'Der Code hat 6 Zeichen, z. B. K7M-29Q.'; $('code-hint').className = 'small err-text'; return; }
+    connect(c);
+  };
+  $('btn-connect').onclick = go;
+  $('code').onkeydown = e => { if (e.key === 'Enter') go(); };
+  $('code').focus();
+})();
+</script>
+</body>
+</html>
