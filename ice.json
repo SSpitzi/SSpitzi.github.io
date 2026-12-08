@@ -1,6 +1,11 @@
 {
-  "_hinweis": "STUN-/TURN-Server für App UND Webseite. Liegt neben index.html auf GitHub Pages; Änderungen wirken sofort, ohne die App neu zu bauen. TURN-Einträge brauchen urls, username und credential.",
+  "_hinweis": "STUN-/TURN-Server für App UND Webseite. Liegt neben index.html auf GitHub Pages; Änderungen wirken sofort, ohne die App neu zu bauen. TURN = ExpressTURN-Gratiskonto (1000 GB/Monat), wird nur genutzt, wenn keine direkte Verbindung möglich ist.",
   "iceServers": [
-    { "urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }
+    { "urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
+    {
+      "urls": ["turn:free.expressturn.com:3478?transport=udp", "turn:free.expressturn.com:3478?transport=tcp"],
+      "username": "000000002112186842",
+      "credential": "nncRfzOA4yj9GKdbQ6HzYunNR/E="
+    }
   ]
 }
