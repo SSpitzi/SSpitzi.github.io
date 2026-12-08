@@ -192,7 +192,10 @@
     <div class="bar"><div id="prog-bar"></div></div>
     <div class="stats"><span id="prog-speed">– MB/s</span><span id="prog-eta">Restzeit wird berechnet …</span></div>
     <div class="small muted" id="prog-detail"></div>
-    <button class="ghost" id="btn-cancel" style="margin-top:6px">Abbrechen</button>
+    <div class="row" style="justify-content:center;margin-top:6px">
+      <button class="ghost" id="btn-pause">Pause</button>
+      <button class="ghost" id="btn-cancel">Abbrechen</button>
+    </div>
   </section>
 
   <!-- ===================================================================
@@ -242,6 +245,10 @@ const EN = new Map([
   ['WIRD ÜBERTRAGEN', 'TRANSFERRING'],
   ['Restzeit wird berechnet …', 'Calculating time left …'],
   ['Abbrechen', 'Cancel'],
+  ['Pause', 'Pause'],
+  ['Weiter', 'Continue'],
+  ['Angehalten', 'Paused'],
+  ['Von der Gegenseite angehalten', 'Paused by the other side'],
   ['Fertig', 'Done'],
   ['Nicht abgeschlossen', 'Not completed'],
   ['Speichern', 'Save'],
@@ -363,7 +370,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-11a';
+const PAGE_VERSION = '2026-12-12a';
 
 /** STUN-Server: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
@@ -614,6 +621,7 @@ const S = {
   gen: 0,                                                   // Nummer der aktuellen Verbindung
   rid: null,                                                // Kennung zum Fortsetzen (bleibt pro Tab und Code)
   resume: { active: false, since: 0, attempt: 0, retry: null },
+  pause: { here: false, there: false },                    // angehalten von uns bzw. von der Gegenseite
   prog: { total: 0, done: 0, count: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: 0, interval: null },
   rx: { files: [], total: 0, mode: 'memory', fileHandle: null, dir: null, cur: null, received: 0, lastAck: 0, bad: false,
         saved: [],        // fertige Dateien im Speicher-Modus ({name, path, blob, size, crc}), werden am Ende gespeichert
@@ -741,6 +749,7 @@ function setupPeer(onEarlyFail) {
     dc.onopen = () => {
       if (S.pc !== pc) return;
       S.connected = true; clearTimeout(S.timer);
+      Object.assign(S.pause, { here: false, there: false });
       setStatus(T('Verbunden'), true);
       if (S.resume.active) {
         // Wieder da – die Gegenseite schickt gleich die Dateiliste, dann geht es an derselben Stelle weiter.
@@ -1035,6 +1044,7 @@ async function handle(data) {
       finish(!!m.ok, m.ok ? T('Alle Dateien wurden übertragen.') : T('Beim Empfänger stimmte eine Prüfsumme nicht – bitte erneut senden.'));
       break;
     case 'cancel': finish(false, T('Die Gegenseite hat die Übertragung abgebrochen.')); break;
+    case 'pause': S.pause.there = !!m.on; wake(); renderProgress(); break;
   }
 }
 
@@ -1440,9 +1450,12 @@ function sendManifest() {
 /** Weckt den Sendevorgang auf (Puffer leer oder neue Bestätigung). */
 function wake() { const w = S.tx.waiter; S.tx.waiter = null; if (w) w(); }
 
-/** Wartet, bis Sendepuffer und Bestätigungsfenster wieder Platz haben. */
+/** @return true, solange eine der beiden Seiten die Übertragung angehalten hat */
+function paused() { return S.pause.here || S.pause.there; }
+
+/** Wartet, bis Sendepuffer und Bestätigungsfenster wieder Platz haben – und keine Seite pausiert. */
 async function waitCapacity() {
-  while (!S.finished && (S.dc.bufferedAmount > HIGH_WATER || S.tx.sent - S.tx.acked > WINDOW)) {
+  while (!S.finished && (paused() || S.dc.bufferedAmount > HIGH_WATER || S.tx.sent - S.tx.acked > WINDOW)) {
     await new Promise(res => { S.tx.waiter = res; setTimeout(res, 50); });
   }
 }
@@ -1532,8 +1545,13 @@ function renderProgress() {
   const f = p.total > 0 ? Math.min(1, p.done / p.total) : (p.done > 0 ? 1 : 0);
   $('prog-percent').textContent = Math.floor(f * 100) + ' %';
   $('prog-bar').style.width = (f * 100).toFixed(2) + '%';
+  $('btn-pause').textContent = S.pause.here ? T('Weiter') : T('Pause');
+  $('btn-pause').hidden = S.resume.active || f >= 1;
   if (S.resume.active) {
     $('prog-speed').textContent = T('Verbindung unterbrochen – verbinde neu …');
+    $('prog-eta').textContent = '';
+  } else if (paused()) {
+    $('prog-speed').textContent = S.pause.here ? T('Angehalten') : T('Von der Gegenseite angehalten');
     $('prog-eta').textContent = '';
   } else if (p.speed > 1) {
     $('prog-speed').textContent = fmtSpeed(p.speed);
@@ -1545,6 +1563,11 @@ function renderProgress() {
 }
 
 $('btn-cancel').onclick = () => fail(T('Übertragung abgebrochen.'));
+$('btn-pause').onclick = () => {
+  S.pause.here = !S.pause.here;
+  send({ t: 'pause', on: S.pause.here });
+  wake(); renderProgress();
+};
 
 // ======================================================================
 // Ende
