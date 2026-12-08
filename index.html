@@ -102,6 +102,22 @@
   .bar { width: 100%; height: 8px; border-radius: 999px; background: var(--border); overflow: hidden; }
   .bar > div { height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width .2s; }
   .stats { width: 100%; display: flex; justify-content: space-between; color: var(--text2); }
+
+  /* ======================================================================
+     Schalter (wie in der App)
+     ====================================================================== */
+  .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; font-size: 13px; }
+  .switch[hidden] { display: none; }
+  .switch input {
+    appearance: none; -webkit-appearance: none; margin: 0; flex: none; position: relative; cursor: pointer;
+    width: 32px; height: 18px; border-radius: 999px; background: var(--border); transition: background .15s;
+  }
+  .switch input::after {
+    content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; transition: transform .15s;
+  }
+  .switch input:checked { background: var(--accent); }
+  .switch input:checked::after { transform: translateX(14px); }
   .name { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text2); }
 </style>
 </head>
@@ -142,6 +158,7 @@
     <h1>Dateien für dich</h1>
     <div class="muted" id="offer-size"></div>
     <div class="files" id="offer-files"></div>
+    <label class="switch" id="zip-wrap" hidden><input type="checkbox" id="zip"><span>Als ZIP speichern</span></label>
     <div class="row" style="justify-content:center;margin-top:6px">
       <button class="ghost" id="btn-reject">Ablehnen</button>
       <button class="accent" id="btn-accept">Herunterladen</button>
@@ -161,6 +178,7 @@
     </div>
     <input type="file" id="pick-files" multiple hidden>
     <input type="file" id="pick-folder" webkitdirectory multiple hidden>
+    <label class="switch"><input type="checkbox" id="zip-up"><span>Als ZIP senden</span></label>
     <div class="note">Die Dateien gehen direkt und verschlüsselt an das Gerät, das dir den Link geschickt hat.</div>
   </section>
 
@@ -187,7 +205,7 @@
     <div class="muted" id="done-text"></div>
     <div class="detail" id="done-detail"></div>
     <button class="accent" id="btn-save" hidden>Speichern</button>
-    <button class="link" id="btn-save-single" hidden>Einzeln speichern</button>
+    <button class="link" id="btn-save-other" hidden>Einzeln speichern</button>
     <button class="ghost" id="btn-retry" hidden>Erneut versuchen</button>
     <button class="accent" id="btn-lan" hidden>Im selben WLAN? Direkt verbinden</button>
   </section>
@@ -228,6 +246,11 @@ const EN = new Map([
   ['Nicht abgeschlossen', 'Not completed'],
   ['Speichern', 'Save'],
   ['Einzeln speichern', 'Save individually'],
+  ['Als ZIP speichern', 'Save as ZIP'],
+  ['Als ZIP senden', 'Send as ZIP'],
+  ['Du wählst gleich, wo das ZIP gespeichert wird.', 'You\'ll choose where to save the ZIP next.'],
+  ['Die Dateien werden nach der Übertragung einzeln gespeichert.', 'The files are saved one by one after the transfer.'],
+  ['Alle Dateien wurden als ZIP gespeichert.', 'All files were saved as a ZIP.'],
   ['Erneut versuchen', 'Try again'],
   ['Im selben WLAN? Direkt verbinden', 'Same Wi-Fi? Connect directly'],
   ['Ende-zu-Ende-verschlüsselt (WebRTC/DTLS) · direkt von Gerät zu Gerät · keine Cloud', 'End-to-end encrypted (WebRTC/DTLS) · device to device · no cloud'],
@@ -340,7 +363,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-10a';
+const PAGE_VERSION = '2026-12-11a';
 
 /** STUN-Server: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
@@ -594,7 +617,10 @@ const S = {
   prog: { total: 0, done: 0, count: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: 0, interval: null },
   rx: { files: [], total: 0, mode: 'memory', fileHandle: null, dir: null, cur: null, received: 0, lastAck: 0, bad: false,
         saved: [],        // fertige Dateien im Speicher-Modus ({name, path, blob, size, crc}), werden am Ende gespeichert
-        zipUrl: null,     // fertiges ZIP (wird nur einmal gebaut)
+        zip: false,       // als ein ZIP speichern (vom Absender vorgeschlagen, hier entschieden)
+        zipUrl: null,     // fertiges ZIP im Speicher-Modus (wird nur einmal gebaut)
+        zw: null,         // ZIP direkt auf die Festplatte (Chrome/Edge): Schreiber, Position, Einträge
+        zipPos: 0, zipEntries: [],
         accepted: false,  // angenommen → nach einem Abbruch ohne Rückfrage fortsetzen
         completed: 0 },   // Anzahl fertiger Dateien = Index der aktuellen Datei
   tx: { files: [], sent: 0, acked: 0, waiter: null, started: false, gen: 0 },
@@ -1021,29 +1047,53 @@ function showOffer(m) {
   // Andere Dateien als vor dem Abbruch: alten Stand verwerfen.
   if (S.rx.accepted) {
     if (S.rx.cur && S.rx.cur.writable) S.rx.cur.writable.abort().catch(() => {});
-    Object.assign(S.rx, { cur: null, received: 0, lastAck: 0, bad: false, saved: [], zipUrl: null, accepted: false, completed: 0 });
+    if (S.rx.zw) S.rx.zw.abort().catch(() => {});
+    Object.assign(S.rx, { cur: null, received: 0, lastAck: 0, bad: false, saved: [], zip: false, zipUrl: null,
+      zw: null, zipPos: 0, zipEntries: [], accepted: false, completed: 0 });
   }
   S.rx.files = m.files.map(f => ({ path: String(f.path), size: Number(f.size) }));
   S.rx.total = S.rx.files.reduce((a, f) => a + f.size, 0);
   $('offer-size').textContent = filesLabel(S.rx.files.length) + ' · ' + fmtBytes(S.rx.total);
   renderFileList($('offer-files'), S.rx.files);
-
-  // Hinweis, wie gespeichert wird (direkt auf die Festplatte oder erst am Ende).
-  const canStream = (S.rx.files.length === 1 && window.showSaveFilePicker) || (S.rx.files.length > 1 && window.showDirectoryPicker);
-  $('offer-note').textContent = canStream
-    ? (S.rx.files.length > 1 ? T('Du wählst gleich einen Ordner – die Dateien werden direkt dorthin gespeichert.') : T('Die Datei wird direkt auf deine Festplatte geschrieben.'))
-    : (S.rx.total > MEMORY_WARN
-        ? T('Hinweis: Dieser Browser speichert erst am Ende. Für sehr große Dateien Chrome oder Edge am Computer verwenden.')
-        : S.rx.files.length > 1 ? T('Die Dateien werden nach der Übertragung als ein ZIP gespeichert.')
-        : T('Die Datei wird nach der Übertragung gespeichert.'));
+  // „Als ZIP speichern“: nur bei mehreren Dateien; der Vorschlag des Absenders ist vorausgewählt.
+  const zipPossible = S.rx.files.length > 1 && zipFits(S.rx.files);
+  $('zip-wrap').hidden = !zipPossible;
+  $('zip').checked = zipPossible && !!m.zip;
+  updateOfferNote();
   show('offer');
 }
+
+/** Hinweis unter dem Angebot: wie und wo gespeichert wird. */
+function updateOfferNote() {
+  const many = S.rx.files.length > 1, zip = many && $('zip').checked;
+  const streams = zip ? !!window.showSaveFilePicker
+    : many ? !!window.showDirectoryPicker : !!window.showSaveFilePicker;
+  $('offer-note').textContent = streams
+    ? (zip ? T('Du wählst gleich, wo das ZIP gespeichert wird.')
+        : many ? T('Du wählst gleich einen Ordner – die Dateien werden direkt dorthin gespeichert.')
+        : T('Die Datei wird direkt auf deine Festplatte geschrieben.'))
+    : S.rx.total > MEMORY_WARN
+      ? T('Hinweis: Dieser Browser speichert erst am Ende. Für sehr große Dateien Chrome oder Edge am Computer verwenden.')
+      : zip ? T('Die Dateien werden nach der Übertragung als ein ZIP gespeichert.')
+      : many ? T('Die Dateien werden nach der Übertragung einzeln gespeichert.')
+      : T('Die Datei wird nach der Übertragung gespeichert.');
+}
+$('zip').onchange = () => updateOfferNote();
 
 $('btn-accept').onclick = async () => {
   const rx = S.rx;
   // Speicherort wählen lassen, falls der Browser direktes Schreiben kann.
+  rx.zip = rx.files.length > 1 && $('zip').checked;
   try {
-    if (rx.files.length === 1 && window.showSaveFilePicker) {
+    if (rx.zip && window.showSaveFilePicker) {
+      // ZIP direkt auf die Festplatte schreiben (kein Arbeitsspeicher nötig).
+      const handle = await window.showSaveFilePicker({ suggestedName: zipName(rx.files) });
+      rx.zw = await handle.createWritable();
+      rx.zipPos = 0; rx.zipEntries = [];
+      rx.mode = 'zipfile';
+    } else if (rx.zip) {
+      rx.mode = 'memory';
+    } else if (rx.files.length === 1 && window.showSaveFilePicker) {
       rx.fileHandle = await window.showSaveFilePicker({ suggestedName: safeParts(rx.files[0].path).pop() || 'datei' });
       rx.mode = 'file';
     } else if (rx.files.length > 1 && window.showDirectoryPicker) {
@@ -1089,10 +1139,19 @@ async function rxOpen(m) {
   if (rx.cur) {
     rx.received -= rx.cur.bytes;
     if (rx.cur.writable) await rx.cur.writable.abort().catch(() => {});
+    if (rx.mode === 'zipfile') { await rx.zw.truncate(rx.cur.head); rx.zipPos = rx.cur.head; }
   }
   rx.completed = m.i;
   rx.cur = { index: m.i, path: f.path, size: f.size, hash: new Sha256(), chunks: [], crc: 0, writable: null, bytes: 0 };
-  if (rx.mode === 'file') {
+  if (rx.mode === 'zipfile') {
+    // Kopf mit Platzhaltern schreiben – Prüfsumme und Größe kommen nach der Datei hinein.
+    const name = new TextEncoder().encode(safeParts(f.path).join('/') || 'datei');
+    rx.cur.head = rx.zipPos; rx.cur.zipName = name;
+    const head = zipHeader(name, 0, 0);
+    await rx.zw.write({ type: 'write', position: rx.zipPos, data: head });
+    await rx.zw.write(name);
+    rx.zipPos += head.byteLength + name.length;
+  } else if (rx.mode === 'file') {
     rx.cur.writable = await rx.fileHandle.createWritable();
   } else if (rx.mode === 'dir') {
     const parts = safeParts(f.path);
@@ -1108,7 +1167,9 @@ async function rxChunk(bytes) {
   const rx = S.rx;
   if (!rx.cur) throw new Error(T('Daten ohne Datei'));
   rx.cur.hash.update(bytes);
-  if (rx.cur.writable) await rx.cur.writable.write(bytes);
+  if (rx.mode === 'zipfile') {
+    await rx.zw.write(bytes); rx.zipPos += bytes.length; rx.cur.crc = crc32(bytes, rx.cur.crc);
+  } else if (rx.cur.writable) await rx.cur.writable.write(bytes);
   else { rx.cur.chunks.push(bytes); rx.cur.crc = crc32(bytes, rx.cur.crc); }
   rx.cur.bytes += bytes.length;
   rx.received += bytes.length;
@@ -1121,7 +1182,19 @@ async function rxClose(m) {
   const rx = S.rx, cur = rx.cur;
   if (!cur) throw new Error(T('Dateiende ohne Datei'));
   const ok = cur.hash.hex() === String(m.sha256).toLowerCase();
-  if (cur.writable) {
+  if (rx.mode === 'zipfile') {
+    if (ok) {
+      // Prüfsumme und Größe in den Kopf eintragen, dann am Ende weiterschreiben.
+      const fix = new DataView(new ArrayBuffer(12));
+      fix.setUint32(0, cur.crc, true); fix.setUint32(4, cur.bytes, true); fix.setUint32(8, cur.bytes, true);
+      await rx.zw.write({ type: 'write', position: cur.head + 14, data: fix });
+      await rx.zw.seek(rx.zipPos);
+      rx.zipEntries.push({ name: cur.zipName, crc: cur.crc, size: cur.bytes, offset: cur.head });
+    } else {
+      // Beschädigt: aus dem ZIP wieder herausnehmen.
+      await rx.zw.truncate(cur.head); rx.zipPos = cur.head;
+    }
+  } else if (cur.writable) {
     await cur.writable.close();
   } else if (ok) {
     // Speicher-Fallback: erst merken – gespeichert wird nach der Bestätigung an den Absender (rxDone),
@@ -1145,21 +1218,28 @@ async function rxDone() {
   // Zuerst dem Absender bestätigen, dann erst speichern (siehe rxClose).
   send({ t: 'prog', bytes: rx.received });
   send({ t: 'ack', ok: !rx.bad });
+  if (rx.mode === 'zipfile') {
+    // Inhaltsverzeichnis anhängen und das ZIP schließen.
+    await rx.zw.write({ type: 'write', position: rx.zipPos, data: zipDirectory(rx.zipEntries, rx.zipPos) });
+    await rx.zw.close(); rx.zw = null;
+  }
   const inMemory = rx.saved.length > 0;
   finish(!rx.bad, rx.bad ? T('Mindestens eine Datei kam beschädigt an und wurde verworfen.')
-    : inMemory ? T('Alle Dateien sind angekommen.') : T('Alle Dateien wurden gespeichert.'));
+    : inMemory ? T('Alle Dateien sind angekommen.')
+    : rx.mode === 'zipfile' ? T('Alle Dateien wurden als ZIP gespeichert.') : T('Alle Dateien wurden gespeichert.'));
   if (inMemory) saveDownloads();
 }
 
 /** Speichert die Dateien aus dem Speicher: mehrere als ein ZIP (ein Download), sonst einzeln. */
 function saveDownloads() {
+  if (useZip()) saveAsZip(); else saveSeparately();
+}
+
+/** Alle Dateien als ein ZIP-Download. */
+function saveAsZip() {
   const saved = S.rx.saved;
-  if (useZip()) {
-    if (!S.rx.zipUrl) S.rx.zipUrl = URL.createObjectURL(buildZip(saved));
-    download(zipName(saved), S.rx.zipUrl);
-  } else {
-    saveSeparately();
-  }
+  if (!S.rx.zipUrl) S.rx.zipUrl = URL.createObjectURL(buildZip(saved));
+  download(zipName(saved), S.rx.zipUrl);
 }
 
 /** Jede Datei als eigener Download (nacheinander, sonst blockieren Browser). */
@@ -1199,11 +1279,15 @@ function crc32(bytes, crc) {
   return (c ^ -1) >>> 0;
 }
 
-/** ZIP nur bei mehreren Dateien und innerhalb der Grenzen des einfachen ZIP-Formats (4 GB, 65 535 Dateien). */
+/** @return true, wenn die Dateien aus dem Speicher als ZIP gespeichert werden (so gewählt und möglich) */
 function useZip() {
-  const saved = S.rx.saved;
-  if (saved.length < 2 || saved.length > 65000) return false;
-  const total = saved.reduce((a, f) => a + 76 + 2 * new TextEncoder().encode(f.path).length + f.size, 22);
+  return S.rx.zip && S.rx.saved.length > 1 && zipFits(S.rx.saved);
+}
+
+/** Passt in das einfache ZIP-Format (unter 4 GB, höchstens 65 000 Dateien)? */
+function zipFits(files) {
+  if (files.length > 65000) return false;
+  const total = files.reduce((a, f) => a + 76 + 2 * new TextEncoder().encode(f.path).length + f.size, 22);
   return total < 0xFFFFFFFF;
 }
 
@@ -1221,27 +1305,48 @@ function zipName(files) {
  * Aufbau je Datei: Kopf + Name + Daten; am Ende das Inhaltsverzeichnis. Namen in UTF-8.
  */
 function buildZip(files) {
-  const enc = new TextEncoder(), parts = [], central = [];
-  const now = new Date();
-  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
-  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const enc = new TextEncoder(), parts = [], entries = [];
   let offset = 0;
   for (const f of files) {
     const name = enc.encode(f.path);
-    // Kopf vor den Daten (local file header)
-    const head = new DataView(new ArrayBuffer(30));
-    head.setUint32(0, 0x04034b50, true);    // Kennung
-    head.setUint16(4, 20, true);            // benötigte Version 2.0
-    head.setUint16(6, 0x0800, true);        // Namen in UTF-8
-    head.setUint16(8, 0, true);             // ohne Kompression
-    head.setUint16(10, time, true);
-    head.setUint16(12, date, true);
-    head.setUint32(14, f.crc, true);
-    head.setUint32(18, f.size, true);       // Größe gepackt
-    head.setUint32(22, f.size, true);       // Größe original
-    head.setUint16(26, name.length, true);
-    parts.push(head, name, f.blob);
-    // Eintrag im Inhaltsverzeichnis (central directory)
+    parts.push(zipHeader(name, f.crc, f.size), name, f.blob);
+    entries.push({ name, crc: f.crc, size: f.size, offset });
+    offset += 30 + name.length + f.size;
+  }
+  return new Blob([...parts, zipDirectory(entries, offset)], { type: 'application/zip' });
+}
+
+/** Zeitstempel im ZIP-Format (DOS-Zeit und -Datum, jetzt). */
+function zipTime() {
+  const now = new Date();
+  return {
+    time: (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1),
+    date: ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate(),
+  };
+}
+
+/** Kopf vor den Daten einer Datei (local file header, 30 Bytes; danach folgt der Name). */
+function zipHeader(name, crc, size) {
+  const { time, date } = zipTime();
+  const head = new DataView(new ArrayBuffer(30));
+  head.setUint32(0, 0x04034b50, true);    // Kennung
+  head.setUint16(4, 20, true);            // benötigte Version 2.0
+  head.setUint16(6, 0x0800, true);        // Namen in UTF-8
+  head.setUint16(8, 0, true);             // ohne Kompression
+  head.setUint16(10, time, true);
+  head.setUint16(12, date, true);
+  head.setUint32(14, crc, true);
+  head.setUint32(18, size, true);         // Größe gepackt
+  head.setUint32(22, size, true);         // Größe original
+  head.setUint16(26, name.length, true);
+  return head;
+}
+
+/** Inhaltsverzeichnis (central directory) und Abschluss – kommt ans Ende des ZIPs. */
+function zipDirectory(entries, dirOffset) {
+  const { time, date } = zipTime();
+  const parts = [];
+  for (const e of entries) {
     const entry = new DataView(new ArrayBuffer(46));
     entry.setUint32(0, 0x02014b50, true);
     entry.setUint16(4, 20, true);
@@ -1249,23 +1354,26 @@ function buildZip(files) {
     entry.setUint16(8, 0x0800, true);
     entry.setUint16(12, time, true);
     entry.setUint16(14, date, true);
-    entry.setUint32(16, f.crc, true);
-    entry.setUint32(20, f.size, true);
-    entry.setUint32(24, f.size, true);
-    entry.setUint16(28, name.length, true);
-    entry.setUint32(42, offset, true);      // wo der Kopf dieser Datei steht
-    central.push(entry, name);
-    offset += 30 + name.length + f.size;
+    entry.setUint32(16, e.crc, true);
+    entry.setUint32(20, e.size, true);
+    entry.setUint32(24, e.size, true);
+    entry.setUint16(28, e.name.length, true);
+    entry.setUint32(42, e.offset, true);    // wo der Kopf dieser Datei steht
+    parts.push(new Uint8Array(entry.buffer), e.name);
   }
-  const dirSize = central.reduce((a, p) => a + p.byteLength, 0);
-  // Abschluss (end of central directory)
+  const dirSize = parts.reduce((a, p) => a + p.byteLength, 0);
   const end = new DataView(new ArrayBuffer(22));
   end.setUint32(0, 0x06054b50, true);
-  end.setUint16(8, files.length, true);
-  end.setUint16(10, files.length, true);
+  end.setUint16(8, entries.length, true);
+  end.setUint16(10, entries.length, true);
   end.setUint32(12, dirSize, true);
-  end.setUint32(16, offset, true);
-  return new Blob([...parts, ...central, end], { type: 'application/zip' });
+  end.setUint32(16, dirOffset, true);
+  parts.push(new Uint8Array(end.buffer));
+  // Zu einem Block zusammenfügen (zum Schreiben in einem Stück).
+  const out = new Uint8Array(dirSize + 22);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.byteLength; }
+  return out;
 }
 
 // ======================================================================
@@ -1325,7 +1433,8 @@ function offerFiles(list) {
 function sendManifest() {
   const list = S.tx.files;
   const total = list.reduce((a, f) => a + f.file.size, 0);
-  send({ t: 'manifest', files: list.map(f => ({ path: f.path, size: f.file.size })), total });
+  send({ t: 'manifest', files: list.map(f => ({ path: f.path, size: f.file.size })), total,
+    zip: list.length > 1 && $('zip-up').checked });
 }
 
 /** Weckt den Sendevorgang auf (Puffer leer oder neue Bestätigung). */
@@ -1468,11 +1577,14 @@ function finish(ok, message, detail) {
   $('btn-save').hidden = !ok || !n;
   $('btn-save').textContent = useZip() ? T('Als ZIP speichern ({0} Dateien)', n)
     : n > 1 ? T('{0} Dateien speichern', n) : T('Datei speichern');
-  $('btn-save-single').hidden = !ok || !useZip();
+  // Die andere Art zu speichern bleibt als kleiner Link möglich.
+  $('btn-save-other').hidden = !ok || n < 2 || !zipFits(S.rx.saved);
+  $('btn-save-other').textContent = useZip() ? T('Einzeln speichern') : T('Als ZIP speichern');
   show('done');
   setStatus(ok ? T('Abgeschlossen') : T('Getrennt'), false);
   // Offene Schreibvorgänge verwerfen.
   if (S.rx.cur && S.rx.cur.writable) S.rx.cur.writable.abort().catch(() => {});
+  if (S.rx.zw) { S.rx.zw.abort().catch(() => {}); S.rx.zw = null; }
   setTimeout(() => {
     try { if (S.sig) S.sig.close(); } catch {}
     try { if (S.pc) S.pc.close(); } catch {}
@@ -1490,7 +1602,7 @@ $('btn-retry').onclick = () => location.reload();
 // Wird im selben Tab ein neuer Link geöffnet, ändert sich nur der #-Teil – dann frisch starten.
 window.addEventListener('hashchange', () => location.reload());
 $('btn-save').onclick = () => saveDownloads();
-$('btn-save-single').onclick = () => saveSeparately();
+$('btn-save-other').onclick = () => { if (useZip()) saveSeparately(); else saveAsZip(); };
 $('btn-lan').onclick = () => { location.href = 'http://' + S.lan + '/#' + S.code; };
 
 // Warnung beim Schließen, solange eine Übertragung läuft.
