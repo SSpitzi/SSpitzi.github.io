@@ -207,6 +207,9 @@ const SERVED_BY_APP = /*APP*/false;
 /** Öffentlicher PeerJS-Vermittlungsserver (nur für Verbindungsdaten, nie für Dateien). */
 const SIGNAL_HOST = '0.peerjs.com';
 
+/** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
+const PAGE_VERSION = '2026-12-08c';
+
 /** STUN-Server: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
 
@@ -446,6 +449,8 @@ function fatalError(message) { const e = new Error(message); e.fatal = true; ret
 
 const S = {
   code: null, lan: parseLanHint(location.hash), relay: parseRelay(location.hash), sig: null, pc: null, dc: null,
+  relayParam: ((location.hash || '').match(/&r=([A-Za-z0-9_-]+)/) || [])[1] || null,
+  steps: { server: false, offer: false, answer: false },   // erreichte Schritte (für die Fehler-Details)
   connected: false, finished: false, timer: null,
   ice: DEFAULT_ICE, stage: 'signal', candLocal: new Set(), candRemote: new Set(),
   queue: Promise.resolve(),
@@ -532,7 +537,8 @@ function noteSdpCandidates(sdp) {
 /** Verständliche Meldung, wenn die Geräte sich nicht erreichen (Netz blockiert die Verbindung). */
 function iceFailure() {
   const list = set => set.size ? [...set].join(', ') : 'keine';
-  const detail = 'Wege hier: ' + list(S.candLocal) + ' · Gegenseite: ' + list(S.candRemote);
+  const detail = 'Wege hier: ' + list(S.candLocal) + ' · Gegenseite: ' + list(S.candRemote)
+    + ' · Weiterleitung: ' + (S.relay ? 'ja' : 'nein') + ' · Seite ' + PAGE_VERSION;
   const relayed = S.candLocal.has('relay') || S.candRemote.has('relay');
   const message = relayed
     ? 'Keine Verbindung möglich – auch der Weiterleitungs-Server war nicht erreichbar.'
@@ -540,6 +546,14 @@ function iceFailure() {
       + 'Im selben WLAN klappt es sofort – oder der Absender trägt in der App einen kostenlosen '
       + 'Weiterleitungs-Server ein.';
   return { message, detail };
+}
+
+/** Details zum Verbindungsaufbau: welche Schritte geklappt haben (✓) und welche nicht (✗). */
+function stepsDetail() {
+  const mark = ok => ok ? '✓' : '✗';
+  return 'Vermittlung ' + mark(S.steps.server) + ' · Anfrage gesendet ' + mark(S.steps.offer)
+    + ' · Antwort der App ' + mark(S.steps.answer) + ' · Weiterleitung: ' + (S.relay ? 'ja' : 'nein')
+    + ' · Seite ' + PAGE_VERSION;
 }
 
 // ======================================================================
@@ -598,7 +612,8 @@ function resetPeer() {
 /** Baut die Verbindung auf: zuerst direkt im WLAN (falls möglich), sonst über den Vermittlungsserver. */
 async function connect(code) {
   S.code = code;
-  history.replaceState(null, '', '#' + code + (S.lan ? '@' + S.lan : ''));
+  history.replaceState(null, '', location.pathname + location.search + '#' + code + (S.lan ? '@' + S.lan : '')
+    + (S.relayParam ? '&r=' + S.relayParam : ''));
   show('wait');
   setWait('Verbinde mit ' + prettyCode(code) + ' …', 'Direkte, verschlüsselte Verbindung wird aufgebaut.');
   setStatus('Verbinde …');
@@ -606,7 +621,8 @@ async function connect(code) {
     if (S.connected) return;
     // Antwort kam an, aber die Geräte erreichen sich nicht → Netz-Problem statt falschem Code.
     if (S.stage === 'ice') { const f = iceFailure(); fail(f.message, f.detail); }
-    else fail('Keine Verbindung möglich. Stimmt der Code und ist die Freigabe noch offen?');
+    else if (S.steps.offer) fail('Die App hat nicht geantwortet. Ist die Freigabe noch offen? Sonst bitte neu starten.', stepsDetail());
+    else fail('Keine Verbindung möglich. Stimmt der Code und ist die Freigabe noch offen?', stepsDetail());
   }, TOTAL_TIMEOUT_MS);
   S.ice = await iceReady;
   if (S.relay) S.ice = S.ice.concat([S.relay]);   // Weiterleitungs-Server der App mitbenutzen
@@ -688,6 +704,7 @@ function connectRelay(code, attempt) {
 
   const sig = new Signal('dta-w-' + rand(12), {
     open: async () => {
+      S.steps.server = true;
       try {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
@@ -696,6 +713,7 @@ function connectRelay(code, attempt) {
           sdp: { type: 'offer', sdp: pc.localDescription.sdp }, type: 'data', connectionId,
           label: connectionId, reliable: true, serialization: 'binary', browser: peerjsBrowser(),
         });
+        S.steps.offer = true;
         setWait(null, 'Warte auf Antwort …');
       } catch (e) { fail('WebRTC-Fehler: ' + e.message); }
     },
@@ -703,6 +721,7 @@ function connectRelay(code, attempt) {
       if (src !== remote || S.sig !== sig) return;
       if (type === 'ANSWER' && p.sdp) {
         S.stage = 'ice';
+        S.steps.answer = true;
         noteSdpCandidates(p.sdp.sdp || p.sdp);
         pc.setRemoteDescription({ type: 'answer', sdp: p.sdp.sdp || p.sdp })
           .then(() => { remoteSet = true; pending.splice(0).forEach(c => pc.addIceCandidate(c).catch(() => {})); })
@@ -1078,6 +1097,8 @@ function fail(message, detail) {
 }
 
 $('btn-retry').onclick = () => location.reload();
+// Wird im selben Tab ein neuer Link geöffnet, ändert sich nur der #-Teil – dann frisch starten.
+window.addEventListener('hashchange', () => location.reload());
 $('btn-save').onclick = () => saveDownloads();
 $('btn-lan').onclick = () => { location.href = 'http://' + S.lan + '/#' + S.code; };
 
