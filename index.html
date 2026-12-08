@@ -187,6 +187,7 @@
     <div class="muted" id="done-text"></div>
     <div class="detail" id="done-detail"></div>
     <button class="accent" id="btn-save" hidden>Speichern</button>
+    <button class="link" id="btn-save-single" hidden>Einzeln speichern</button>
     <button class="ghost" id="btn-retry" hidden>Erneut versuchen</button>
     <button class="accent" id="btn-lan" hidden>Im selben WLAN? Direkt verbinden</button>
   </section>
@@ -196,6 +197,137 @@
 
 <script>
 'use strict';
+
+// ======================================================================
+// Sprache: Deutsch, sonst Englisch (nach der Sprache des Browsers)
+// ======================================================================
+
+/** true = Seite auf Englisch (Browser ist nicht auf Deutsch eingestellt). */
+const LANG_EN = !/^de\b/i.test(navigator.language || 'de');
+
+/** Englische Texte: [Deutsch, Englisch]. Platzhalter {0}, {1} … bleiben erhalten. */
+const EN = new Map([
+  ['Nicht verbunden', 'Not connected'],
+  ['Verbindungscode eingeben', 'Enter connection code'],
+  ['z. B. K7M-29Q', 'e.g. K7M-29Q'],
+  ['Verbinden', 'Connect'],
+  ['Den Code zeigt die DataTransfer-App an.', 'The DataTransfer app shows the code.'],
+  ['Verbinde …', 'Connecting …'],
+  ['Direkte, verschlüsselte Verbindung wird aufgebaut.', 'Setting up a direct, encrypted connection.'],
+  ['Dateien für dich', 'Files for you'],
+  ['Ablehnen', 'Decline'],
+  ['Herunterladen', 'Download'],
+  ['Dateien hierher ziehen', 'Drop files here'],
+  ['oder tippen, um Dateien auszuwählen', 'or tap to choose files'],
+  ['Ordner auswählen …', 'Choose folder …'],
+  ['Die Dateien gehen direkt und verschlüsselt an das Gerät, das dir den Link geschickt hat.', 'Your files go directly and encrypted to the device that sent you the link.'],
+  ['WIRD ÜBERTRAGEN', 'TRANSFERRING'],
+  ['Restzeit wird berechnet …', 'Calculating time left …'],
+  ['Abbrechen', 'Cancel'],
+  ['Fertig', 'Done'],
+  ['Nicht abgeschlossen', 'Not completed'],
+  ['Speichern', 'Save'],
+  ['Einzeln speichern', 'Save individually'],
+  ['Erneut versuchen', 'Try again'],
+  ['Im selben WLAN? Direkt verbinden', 'Same Wi-Fi? Connect directly'],
+  ['Ende-zu-Ende-verschlüsselt (WebRTC/DTLS) · direkt von Gerät zu Gerät · keine Cloud', 'End-to-end encrypted (WebRTC/DTLS) · device to device · no cloud'],
+  ['Verbunden', 'Connected'],
+  ['Verbinde neu …', 'Reconnecting …'],
+  ['Verbinde mit {0} …', 'Connecting to {0} …'],
+  ['Verbinde direkt im WLAN …', 'Connecting directly on Wi-Fi …'],
+  ['Verbinde über den Vermittlungsserver …', 'Connecting via the relay server …'],
+  ['Vermittlungsserver antwortet nicht – Versuch {0} von {1} …', 'Relay server not responding – attempt {0} of {1} …'],
+  ['Baue direkte Verbindung auf …', 'Setting up direct connection …'],
+  ['Warte auf Antwort …', 'Waiting for reply …'],
+  ['Warte auf die Gegenseite …', 'Waiting for the other side …'],
+  ['Warte auf die Dateiliste …', 'Waiting for the file list …'],
+  ['Warte auf Bestätigung …', 'Waiting for confirmation …'],
+  ['Abgeschlossen', 'Finished'],
+  ['Getrennt', 'Disconnected'],
+  ['Verbindungsfehler', 'Connection error'],
+  ['Verbindung geschlossen', 'Connection closed'],
+  ['Die Verbindung ist abgebrochen.', 'The connection dropped.'],
+  ['Die Verbindung wurde getrennt.', 'The connection was closed.'],
+  ['Die Verbindung kam nicht zurück.', 'The connection didn\'t come back.'],
+  ['Die Verbindung ist abgebrochen und kam nicht zurück.', 'The connection dropped and didn\'t come back.'],
+  ['Die Verbindung konnte nicht aufgebaut werden.', 'The connection could not be established.'],
+  ['Verbindung unterbrochen – verbinde neu …', 'Connection lost – reconnecting …'],
+  ['Die App hat nicht geantwortet. Ist die Freigabe noch offen? Sonst bitte neu starten.', 'The app didn\'t respond. Is the share still open? Otherwise please start again.'],
+  ['Keine Verbindung möglich. Stimmt der Code und ist die Freigabe noch offen?', 'Couldn\'t connect. Is the code right and is the share still open?'],
+  ['Unter diesem Code ist gerade niemand erreichbar. Ist die Freigabe noch offen?', 'Nobody can be reached under this code right now. Is the share still open?'],
+  ['Der Vermittlungsserver ist nicht erreichbar. Prüfe die Internetverbindung dieses Geräts.', 'The relay server is unreachable. Check this device\'s internet connection.'],
+  ['Die Gegenseite hat die Freigabe beendet.', 'The other side ended the share.'],
+  ['Diese Freigabe ist nicht mehr aktiv. Lass dir einen neuen Link geben.', 'This share is no longer active. Ask for a new link.'],
+  ['Gerade ist schon jemand anderes verbunden. Versuch es gleich noch einmal.', 'Someone else is connected right now. Try again in a moment.'],
+  ['Zeitüberschreitung im WLAN', 'Timed out on Wi-Fi'],
+  ['App im WLAN nicht erreichbar', 'App not reachable on Wi-Fi'],
+  ['WLAN-Verbindung fehlgeschlagen (HTTP {0})', 'Wi-Fi connection failed (HTTP {0})'],
+  ['WebRTC-Fehler: {0}', 'WebRTC error: {0}'],
+  ['Keine Verbindung möglich – auch der Weiterleitungs-Server war nicht erreichbar.', 'Couldn\'t connect – the relay server wasn\'t reachable either.'],
+  ['Die beiden Netze lassen keine direkte Verbindung zu (typisch bei mobilen Daten). Im selben WLAN klappt es sofort – oder der Absender trägt in der App einen kostenlosen Weiterleitungs-Server ein.', 'The two networks don\'t allow a direct connection (typical for mobile data). On the same Wi-Fi it works right away – or the sender sets up a free relay server in the app.'],
+  ['Dieser Browser unterstützt keine direkten Verbindungen (WebRTC). Bitte einen aktuellen Browser verwenden.', 'This browser doesn\'t support direct connections (WebRTC). Please use an up-to-date browser.'],
+  ['Der Code hat 6 Zeichen, z. B. K7M-29Q.', 'The code has 6 characters, e.g. K7M-29Q.'],
+  ['Details: {0}', 'Details: {0}'],
+  ['Wege hier: {0} · Gegenseite: {1} · Weiterleitung: {2} · Seite {3}', 'Routes here: {0} · other side: {1} · relay: {2} · page {3}'],
+  ['Vermittlung {0} · Anfrage gesendet {1} · Antwort der App {2} · Weiterleitung: {3} · Seite {4}', 'Relay server {0} · request sent {1} · app answered {2} · relay: {3} · page {4}'],
+  ['keine', 'none'],
+  ['ja', 'yes'],
+  ['nein', 'no'],
+  ['WIRD GESENDET', 'SENDING'],
+  ['WIRD EMPFANGEN', 'RECEIVING'],
+  ['noch {0}', '{0} left'],
+  ['{0} von {1}', '{0} of {1}'],
+  ['Datei {0} von {1}', 'File {0} of {1}'],
+  ['1 Datei', '1 file'],
+  ['{0} Dateien', '{0} files'],
+  ['… und {0} weitere', '… and {0} more'],
+  ['Du wählst gleich einen Ordner – die Dateien werden direkt dorthin gespeichert.', 'You\'ll choose a folder next – the files are saved straight into it.'],
+  ['Die Datei wird direkt auf deine Festplatte geschrieben.', 'The file is written straight to your disk.'],
+  ['Hinweis: Dieser Browser speichert erst am Ende. Für sehr große Dateien Chrome oder Edge am Computer verwenden.', 'Note: this browser saves only at the end. For very large files, use Chrome or Edge on a computer.'],
+  ['Die Dateien werden nach der Übertragung als ein ZIP gespeichert.', 'The files are saved as one ZIP after the transfer.'],
+  ['Die Datei wird nach der Übertragung gespeichert.', 'The file is saved after the transfer.'],
+  ['Übertragung abgelehnt.', 'Transfer declined.'],
+  ['Übertragung abgebrochen.', 'Transfer cancelled.'],
+  ['Die Gegenseite hat die Übertragung abgelehnt.', 'The other side declined the transfer.'],
+  ['Die Gegenseite hat die Übertragung abgebrochen.', 'The other side cancelled the transfer.'],
+  ['Alle Dateien wurden übertragen.', 'All files were transferred.'],
+  ['Alle Dateien sind angekommen.', 'All files have arrived.'],
+  ['Alle Dateien wurden gespeichert.', 'All files were saved.'],
+  ['Beim Empfänger stimmte eine Prüfsumme nicht – bitte erneut senden.', 'A checksum didn\'t match on the receiving side – please send again.'],
+  ['Mindestens eine Datei kam beschädigt an und wurde verworfen.', 'At least one file arrived damaged and was discarded.'],
+  ['Datei speichern', 'Save file'],
+  ['{0} Dateien speichern', 'Save {0} files'],
+  ['Als ZIP speichern ({0} Dateien)', 'Save as ZIP ({0} files)'],
+  ['Fehler: {0}', 'Error: {0}'],
+  ['Fehler beim Lesen der Datei: {0}', 'Error reading the file: {0}'],
+  ['Unerwartete Datei', 'Unexpected file'],
+  ['Fortsetzen nicht möglich', 'Cannot resume'],
+  ['Daten ohne Datei', 'Data without a file'],
+  ['Dateiende ohne Datei', 'End of file without a file'],
+  ['Gerät', 'Device'],
+  ['Windows-PC', 'Windows PC'],
+]);
+
+/** Übersetzt einen deutschen Text und setzt die Werte für {0}, {1} … ein. */
+function T(de, ...args) {
+  let text = (LANG_EN && EN.get(de)) || de;
+  args.forEach((a, i) => { text = text.split('{' + i + '}').join(String(a)); });
+  return text;
+}
+
+/** Übersetzt die festen Texte im HTML (einmal beim Start). */
+function translatePage() {
+  if (!LANG_EN) return;
+  document.documentElement.lang = 'en';
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const key = node.nodeValue.replace(/\s+/g, ' ').trim();
+    if (key && EN.has(key)) node.nodeValue = node.nodeValue.replace(node.nodeValue.trim(), EN.get(key));
+  }
+  document.querySelectorAll('[placeholder]').forEach(el => {
+    if (EN.has(el.placeholder)) el.placeholder = EN.get(el.placeholder);
+  });
+}
 
 // ======================================================================
 // Konfiguration
@@ -208,7 +340,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-09a';
+const PAGE_VERSION = '2026-12-10a';
 
 /** STUN-Server: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
@@ -384,7 +516,7 @@ function parseRelay(hash) {
 function deviceName() {
   const ua = navigator.userAgent;
   const device = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android'
-    : /Macintosh|Mac OS/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows-PC' : /Linux/.test(ua) ? 'Linux' : 'Gerät';
+    : /Macintosh|Mac OS/.test(ua) ? 'Mac' : /Windows/.test(ua) ? T('Windows-PC') : /Linux/.test(ua) ? 'Linux' : T('Gerät');
   const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\/|FxiOS/.test(ua) ? 'Firefox' : /Chrome\/|CriOS/.test(ua) ? 'Chrome'
     : /Safari\//.test(ua) ? 'Safari' : 'Browser';
   return device + ' · ' + browser;
@@ -402,13 +534,13 @@ function fmtBytes(b) {
   if (b < 1024) return b + ' B';
   const u = ['KB', 'MB', 'GB', 'TB']; let v = b, i = -1;
   do { v /= 1024; i++; } while (v >= 1024 && i < u.length - 1);
-  return v.toLocaleString('de-DE', { maximumFractionDigits: v >= 100 ? 0 : 1 }) + ' ' + u[i];
+  return v.toLocaleString(LANG_EN ? 'en-US' : 'de-DE', { maximumFractionDigits: v >= 100 ? 0 : 1 }) + ' ' + u[i];
 }
 
 function fmtSpeed(bps) {
   const mb = bps / 1048576;
   if (mb < 0.1) return Math.round(bps / 1024) + ' KB/s';
-  return mb.toLocaleString('de-DE', { maximumFractionDigits: mb >= 100 ? 0 : 1 }) + ' MB/s';
+  return mb.toLocaleString(LANG_EN ? 'en-US' : 'de-DE', { maximumFractionDigits: mb >= 100 ? 0 : 1 }) + ' MB/s';
 }
 
 function fmtTime(s) {
@@ -419,7 +551,7 @@ function fmtTime(s) {
   return Math.floor(s / 3600) + ' h ' + String(Math.floor((s % 3600) / 60)).padStart(2, '0') + ' min';
 }
 
-function filesLabel(n) { return n === 1 ? '1 Datei' : n + ' Dateien'; }
+function filesLabel(n) { return n === 1 ? T('1 Datei') : T('{0} Dateien', n); }
 
 /** Zerlegt einen fremden Pfad in sichere Teile (kein "..", keine ungültigen Zeichen). */
 function safeParts(path) {
@@ -437,7 +569,7 @@ function renderFileList(el, files) {
   });
   if (files.length > 5) {
     const d = document.createElement('div');
-    d.textContent = '… und ' + (files.length - 5) + ' weitere';
+    d.textContent = T('… und {0} weitere', files.length - 5);
     el.appendChild(d);
   }
 }
@@ -461,7 +593,8 @@ const S = {
   resume: { active: false, since: 0, attempt: 0, retry: null },
   prog: { total: 0, done: 0, count: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: 0, interval: null },
   rx: { files: [], total: 0, mode: 'memory', fileHandle: null, dir: null, cur: null, received: 0, lastAck: 0, bad: false,
-        saved: [],        // fertige Dateien im Speicher-Modus ({name, url}), werden am Ende gespeichert
+        saved: [],        // fertige Dateien im Speicher-Modus ({name, path, blob, size, crc}), werden am Ende gespeichert
+        zipUrl: null,     // fertiges ZIP (wird nur einmal gebaut)
         accepted: false,  // angenommen → nach einem Abbruch ohne Rückfrage fortsetzen
         completed: 0 },   // Anzahl fertiger Dateien = Index der aktuellen Datei
   tx: { files: [], sent: 0, acked: 0, waiter: null, started: false, gen: 0 },
@@ -490,8 +623,8 @@ class Signal {
     };
     // Ein Fehler kommt immer zusammen mit "close" – erst dort steht der Fehlercode.
     this.ws.onerror = () => { this.hadError = true; };
-    this.ws.onclose = e => this.fail((this.hadError ? 'Verbindungsfehler' : 'Verbindung geschlossen')
-      + ' (WebSocket-Code ' + e.code + (e.reason ? ', ' + e.reason : '') + ')');
+    this.ws.onclose = e => this.fail(T(this.hadError ? 'Verbindungsfehler' : 'Verbindung geschlossen')
+      + ' (WebSocket ' + e.code + (e.reason ? ', ' + e.reason : '') + ')');
     // Der Server trennt Clients, die sich 60 s lang nicht melden.
     this.hb = setInterval(() => this.raw({ type: 'HEARTBEAT' }), 5000);
   }
@@ -543,24 +676,23 @@ function noteSdpCandidates(sdp) {
 
 /** Verständliche Meldung, wenn die Geräte sich nicht erreichen (Netz blockiert die Verbindung). */
 function iceFailure() {
-  const list = set => set.size ? [...set].join(', ') : 'keine';
-  const detail = 'Wege hier: ' + list(S.candLocal) + ' · Gegenseite: ' + list(S.candRemote)
-    + ' · Weiterleitung: ' + (S.relay ? 'ja' : 'nein') + ' · Seite ' + PAGE_VERSION;
+  const list = set => set.size ? [...set].join(', ') : T('keine');
+  const detail = T('Wege hier: {0} · Gegenseite: {1} · Weiterleitung: {2} · Seite {3}',
+    list(S.candLocal), list(S.candRemote), T(S.relay ? 'ja' : 'nein'), PAGE_VERSION);
   const relayed = S.candLocal.has('relay') || S.candRemote.has('relay');
   const message = relayed
-    ? 'Keine Verbindung möglich – auch der Weiterleitungs-Server war nicht erreichbar.'
-    : 'Die beiden Netze lassen keine direkte Verbindung zu (typisch bei mobilen Daten). '
+    ? T('Keine Verbindung möglich – auch der Weiterleitungs-Server war nicht erreichbar.')
+    : T('Die beiden Netze lassen keine direkte Verbindung zu (typisch bei mobilen Daten). '
       + 'Im selben WLAN klappt es sofort – oder der Absender trägt in der App einen kostenlosen '
-      + 'Weiterleitungs-Server ein.';
+      + 'Weiterleitungs-Server ein.');
   return { message, detail };
 }
 
 /** Details zum Verbindungsaufbau: welche Schritte geklappt haben (✓) und welche nicht (✗). */
 function stepsDetail() {
   const mark = ok => ok ? '✓' : '✗';
-  return 'Vermittlung ' + mark(S.steps.server) + ' · Anfrage gesendet ' + mark(S.steps.offer)
-    + ' · Antwort der App ' + mark(S.steps.answer) + ' · Weiterleitung: ' + (S.relay ? 'ja' : 'nein')
-    + ' · Seite ' + PAGE_VERSION;
+  return T('Vermittlung {0} · Anfrage gesendet {1} · Antwort der App {2} · Weiterleitung: {3} · Seite {4}',
+    mark(S.steps.server), mark(S.steps.offer), mark(S.steps.answer), T(S.relay ? 'ja' : 'nein'), PAGE_VERSION);
 }
 
 // ======================================================================
@@ -583,12 +715,12 @@ function setupPeer(onEarlyFail) {
     dc.onopen = () => {
       if (S.pc !== pc) return;
       S.connected = true; clearTimeout(S.timer);
-      setStatus('Verbunden', true);
+      setStatus(T('Verbunden'), true);
       if (S.resume.active) {
         // Wieder da – die Gegenseite schickt gleich die Dateiliste, dann geht es an derselben Stelle weiter.
         Object.assign(S.resume, { active: false, since: 0, attempt: 0 });
       } else {
-        setWait('Verbunden', 'Warte auf die Gegenseite …');
+        setWait(T('Verbunden'), T('Warte auf die Gegenseite …'));
       }
       resolve();
     };
@@ -597,11 +729,11 @@ function setupPeer(onEarlyFail) {
   pc.addEventListener('icecandidate', e => { if (S.pc === pc && e.candidate) noteCandidate(S.candLocal, e.candidate.candidate); });
   pc.onconnectionstatechange = () => {
     if (S.pc !== pc || pc.connectionState !== 'failed') return;
-    if (S.connected) { netFail('Die Verbindung ist abgebrochen.'); return; }
+    if (S.connected) { netFail(T('Die Verbindung ist abgebrochen.')); return; }
     const f = iceFailure();
     onEarlyFail(f.message, f.detail);
   };
-  dc.onclose = () => { if (S.pc === pc && S.connected && !S.finished) netFail('Die Verbindung wurde getrennt.'); };
+  dc.onclose = () => { if (S.pc === pc && S.connected && !S.finished) netFail(T('Die Verbindung wurde getrennt.')); };
   dc.onbufferedamountlow = () => wake();
   dc.onmessage = e => {
     if (S.pc !== pc) return;
@@ -610,7 +742,7 @@ function setupPeer(onEarlyFail) {
     if (typeof data === 'string' && data.startsWith('{"t":"prog"')) { handle(data); return; }
     // Nachrichten einer alten (abgebrochenen) Verbindung nicht mehr verarbeiten.
     const gen = S.gen;
-    S.queue = S.queue.then(() => gen === S.gen && handle(data)).catch(err => fail('Fehler: ' + (err && err.message || err)));
+    S.queue = S.queue.then(() => gen === S.gen && handle(data)).catch(err => fail(T('Fehler: {0}', err && err.message || err)));
   };
   return { pc, dc, opened };
 }
@@ -631,16 +763,16 @@ async function connect(code, resuming) {
     history.replaceState(null, '', location.pathname + location.search + '#' + code + (S.lan ? '@' + S.lan : '')
       + (S.relayParam ? '&r=' + S.relayParam : ''));
     show('wait');
-    setWait('Verbinde mit ' + prettyCode(code) + ' …', 'Direkte, verschlüsselte Verbindung wird aufgebaut.');
+    setWait(T('Verbinde mit {0} …', prettyCode(code)), T('Direkte, verschlüsselte Verbindung wird aufgebaut.'));
   }
-  setStatus(resuming ? 'Verbinde neu …' : 'Verbinde …');
+  setStatus(resuming ? T('Verbinde neu …') : T('Verbinde …'));
   S.timer = setTimeout(() => {
     if (S.connected) return;
-    if (resuming) { netFail('Die Verbindung kam nicht zurück.', stepsDetail()); return; }
+    if (resuming) { netFail(T('Die Verbindung kam nicht zurück.'), stepsDetail()); return; }
     // Antwort kam an, aber die Geräte erreichen sich nicht → Netz-Problem statt falschem Code.
     if (S.stage === 'ice') { const f = iceFailure(); fail(f.message, f.detail); }
-    else if (S.steps.offer) fail('Die App hat nicht geantwortet. Ist die Freigabe noch offen? Sonst bitte neu starten.', stepsDetail());
-    else fail('Keine Verbindung möglich. Stimmt der Code und ist die Freigabe noch offen?', stepsDetail());
+    else if (S.steps.offer) fail(T('Die App hat nicht geantwortet. Ist die Freigabe noch offen? Sonst bitte neu starten.'), stepsDetail());
+    else fail(T('Keine Verbindung möglich. Stimmt der Code und ist die Freigabe noch offen?'), stepsDetail());
   }, resuming ? RESUME_TIMEOUT_MS : TOTAL_TIMEOUT_MS);
   S.ice = await iceReady;
   if (S.relay) S.ice = S.ice.concat([S.relay]);   // Weiterleitungs-Server der App mitbenutzen
@@ -662,11 +794,11 @@ async function connect(code, resuming) {
 
 /** Weg 1: Verbindungsdaten direkt mit der App im WLAN austauschen (kein Internet nötig). */
 async function connectLan(code) {
-  setWait(null, 'Verbinde direkt im WLAN …');
+  setWait(null, T('Verbinde direkt im WLAN …'));
   let earlyFail;
   const failed = new Promise((_, reject) => {
     earlyFail = msg => reject(new Error(msg));
-    setTimeout(() => reject(new Error('Zeitüberschreitung im WLAN')), LAN_TIMEOUT_MS);
+    setTimeout(() => reject(new Error(T('Zeitüberschreitung im WLAN'))), LAN_TIMEOUT_MS);
   });
   failed.catch(() => {});   // späte Ablehnung nach Erfolg nicht als Fehler melden
   const { pc, opened } = setupPeer(msg => earlyFail(msg));
@@ -693,26 +825,26 @@ async function connectLan(code) {
       body: JSON.stringify({ code, sdp: pc.localDescription.sdp, candidates }),
     });
   } catch (e) {
-    throw new Error('App im WLAN nicht erreichbar');
+    throw new Error(T('App im WLAN nicht erreichbar'));
   }
-  if (resp.status === 404) throw fatalError('Diese Freigabe ist nicht mehr aktiv. Lass dir einen neuen Link geben.');
-  if (resp.status === 409) throw fatalError('Gerade ist schon jemand anderes verbunden. Versuch es gleich noch einmal.');
-  if (!resp.ok) throw new Error('WLAN-Verbindung fehlgeschlagen (HTTP ' + resp.status + ')');
+  if (resp.status === 404) throw fatalError(T('Diese Freigabe ist nicht mehr aktiv. Lass dir einen neuen Link geben.'));
+  if (resp.status === 409) throw fatalError(T('Gerade ist schon jemand anderes verbunden. Versuch es gleich noch einmal.'));
+  if (!resp.ok) throw new Error(T('WLAN-Verbindung fehlgeschlagen (HTTP {0})', resp.status));
   const answer = await resp.json();
   S.stage = 'ice';
   noteSdpCandidates(answer.sdp);
   await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
   for (const c of answer.candidates || []) { noteCandidate(S.candRemote, c.candidate); pc.addIceCandidate(c).catch(() => {}); }
 
-  setWait(null, 'Baue direkte Verbindung auf …');
+  setWait(null, T('Baue direkte Verbindung auf …'));
   await Promise.race([opened, failed]);
 }
 
 /** Weg 2: Verbindungsdaten über den öffentlichen Vermittlungsserver austauschen. */
 function connectRelay(code, attempt) {
   setWait(null, attempt > 1
-    ? `Vermittlungsserver antwortet nicht – Versuch ${attempt} von ${RELAY_ATTEMPTS} …`
-    : 'Verbinde über den Vermittlungsserver …');
+    ? T('Vermittlungsserver antwortet nicht – Versuch {0} von {1} …', attempt, RELAY_ATTEMPTS)
+    : T('Verbinde über den Vermittlungsserver …'));
 
   const remote = 'dta-' + code.toLowerCase();
   const connectionId = 'dc_' + rand(10);
@@ -732,8 +864,8 @@ function connectRelay(code, attempt) {
           label: connectionId, reliable: true, serialization: 'binary', browser: peerjsBrowser(),
         });
         S.steps.offer = true;
-        setWait(null, 'Warte auf Antwort …');
-      } catch (e) { fail('WebRTC-Fehler: ' + e.message); }
+        setWait(null, T('Warte auf Antwort …'));
+      } catch (e) { fail(T('WebRTC-Fehler: {0}', e.message)); }
     },
     message: (type, src, p) => {
       if (src !== remote || S.sig !== sig) return;
@@ -743,16 +875,16 @@ function connectRelay(code, attempt) {
         noteSdpCandidates(p.sdp.sdp || p.sdp);
         pc.setRemoteDescription({ type: 'answer', sdp: p.sdp.sdp || p.sdp })
           .then(() => { remoteSet = true; pending.splice(0).forEach(c => pc.addIceCandidate(c).catch(() => {})); })
-          .catch(() => fail('Die Verbindung konnte nicht aufgebaut werden.'));
-        setWait(null, 'Baue direkte Verbindung auf …');
+          .catch(() => fail(T('Die Verbindung konnte nicht aufgebaut werden.')));
+        setWait(null, T('Baue direkte Verbindung auf …'));
       } else if (type === 'CANDIDATE' && p.candidate && p.candidate.candidate) {
         const c = { candidate: p.candidate.candidate, sdpMid: p.candidate.sdpMid, sdpMLineIndex: p.candidate.sdpMLineIndex };
         noteCandidate(S.candRemote, c.candidate);
         if (remoteSet) pc.addIceCandidate(c).catch(() => {}); else pending.push(c);
       } else if (type === 'EXPIRE' && !S.connected) {
-        netFail('Unter diesem Code ist gerade niemand erreichbar. Ist die Freigabe noch offen?');
+        netFail(T('Unter diesem Code ist gerade niemand erreichbar. Ist die Freigabe noch offen?'));
       } else if (type === 'LEAVE' && !S.connected) {
-        fail('Die Gegenseite hat die Freigabe beendet.');
+        fail(T('Die Gegenseite hat die Freigabe beendet.'));
       }
     },
     error: detail => {
@@ -762,7 +894,7 @@ function connectRelay(code, attempt) {
         resetPeer();
         setTimeout(() => { if (!S.finished) connectRelay(code, attempt + 1); }, 1500 * attempt);
       } else {
-        netFail('Der Vermittlungsserver ist nicht erreichbar. Prüfe die Internetverbindung dieses Geräts.', detail);
+        netFail(T('Der Vermittlungsserver ist nicht erreichbar. Prüfe die Internetverbindung dieses Geräts.'), detail);
       }
     },
   });
@@ -805,7 +937,7 @@ function netFail(message, detail) {
   if (!S.code || !transferRunning()) { fail(message, detail); return; }
   if (!S.resume.since) S.resume.since = Date.now();
   if (Date.now() - S.resume.since > RESUME_WINDOW_MS) {
-    fail('Die Verbindung ist abgebrochen und kam nicht zurück.', detail || stepsDetail());
+    fail(T('Die Verbindung ist abgebrochen und kam nicht zurück.'), detail || stepsDetail());
     return;
   }
   scheduleResume();
@@ -823,7 +955,7 @@ function scheduleResume() {
   S.queue = Promise.resolve();
   S.tx.started = false; wake();
   S.resume.attempt++;
-  setStatus('Verbinde neu …');
+  setStatus(T('Verbinde neu …'));
   renderProgress();
   S.resume.retry = setTimeout(() => { if (!S.finished) connect(S.code, true); }, Math.min(2000 * S.resume.attempt, 10000));
 }
@@ -851,7 +983,7 @@ async function handle(data) {
   switch (m.t) {
     case 'hello':
       send({ t: 'peer', name: deviceName(), rid: S.rid });   // Name für die Liste der App, Kennung zum Fortsetzen
-      if (m.role === 'send') setWait(null, 'Warte auf die Dateiliste …');
+      if (m.role === 'send') setWait(null, T('Warte auf die Dateiliste …'));
       else if (m.role === 'receive') {
         // Nach einem Abbruch dieselben Dateien wieder anbieten – die App setzt dann fort.
         if (S.tx.files.length) sendManifest();
@@ -863,7 +995,7 @@ async function handle(data) {
       else showOffer(m);
       break;
     case 'accept': txStart(m.resume); break;              // bewusst nicht awaiten
-    case 'reject': finish(false, 'Die Gegenseite hat die Übertragung abgelehnt.'); break;
+    case 'reject': finish(false, T('Die Gegenseite hat die Übertragung abgelehnt.')); break;
     case 'prog':
       S.tx.acked = Math.max(S.tx.acked, m.bytes || 0);
       if (S.tx.started) S.prog.done = Math.max(S.prog.done, S.tx.acked);
@@ -874,9 +1006,9 @@ async function handle(data) {
     case 'done': await rxDone(); break;
     case 'ack':
       if (m.ok) S.prog.done = S.prog.total;
-      finish(!!m.ok, m.ok ? 'Alle Dateien wurden übertragen.' : 'Beim Empfänger stimmte eine Prüfsumme nicht – bitte erneut senden.');
+      finish(!!m.ok, m.ok ? T('Alle Dateien wurden übertragen.') : T('Beim Empfänger stimmte eine Prüfsumme nicht – bitte erneut senden.'));
       break;
-    case 'cancel': finish(false, 'Die Gegenseite hat die Übertragung abgebrochen.'); break;
+    case 'cancel': finish(false, T('Die Gegenseite hat die Übertragung abgebrochen.')); break;
   }
 }
 
@@ -889,7 +1021,7 @@ function showOffer(m) {
   // Andere Dateien als vor dem Abbruch: alten Stand verwerfen.
   if (S.rx.accepted) {
     if (S.rx.cur && S.rx.cur.writable) S.rx.cur.writable.abort().catch(() => {});
-    Object.assign(S.rx, { cur: null, received: 0, lastAck: 0, bad: false, saved: [], accepted: false, completed: 0 });
+    Object.assign(S.rx, { cur: null, received: 0, lastAck: 0, bad: false, saved: [], zipUrl: null, accepted: false, completed: 0 });
   }
   S.rx.files = m.files.map(f => ({ path: String(f.path), size: Number(f.size) }));
   S.rx.total = S.rx.files.reduce((a, f) => a + f.size, 0);
@@ -899,10 +1031,11 @@ function showOffer(m) {
   // Hinweis, wie gespeichert wird (direkt auf die Festplatte oder erst am Ende).
   const canStream = (S.rx.files.length === 1 && window.showSaveFilePicker) || (S.rx.files.length > 1 && window.showDirectoryPicker);
   $('offer-note').textContent = canStream
-    ? (S.rx.files.length > 1 ? 'Du wählst gleich einen Ordner – die Dateien werden direkt dorthin gespeichert.' : 'Die Datei wird direkt auf deine Festplatte geschrieben.')
+    ? (S.rx.files.length > 1 ? T('Du wählst gleich einen Ordner – die Dateien werden direkt dorthin gespeichert.') : T('Die Datei wird direkt auf deine Festplatte geschrieben.'))
     : (S.rx.total > MEMORY_WARN
-        ? 'Hinweis: Dieser Browser speichert erst am Ende. Für sehr große Dateien Chrome oder Edge am Computer verwenden.'
-        : 'Die Dateien werden nach der Übertragung gespeichert.');
+        ? T('Hinweis: Dieser Browser speichert erst am Ende. Für sehr große Dateien Chrome oder Edge am Computer verwenden.')
+        : S.rx.files.length > 1 ? T('Die Dateien werden nach der Übertragung als ein ZIP gespeichert.')
+        : T('Die Datei wird nach der Übertragung gespeichert.'));
   show('offer');
 }
 
@@ -928,7 +1061,7 @@ $('btn-accept').onclick = async () => {
   rx.accepted = true; rx.completed = 0;
   send({ t: 'accept' });
 };
-$('btn-reject').onclick = () => { send({ t: 'reject' }); finish(false, 'Übertragung abgelehnt.'); };
+$('btn-reject').onclick = () => { send({ t: 'reject' }); finish(false, T('Übertragung abgelehnt.')); };
 
 /** Liefert einen freien Dateinamen im Ordner ("foto (1).jpg", falls vorhanden). */
 async function uniqueFileHandle(dir, name) {
@@ -944,12 +1077,12 @@ async function uniqueFileHandle(dir, name) {
 async function rxOpen(m) {
   const rx = S.rx;
   const f = rx.files[m.i];
-  if (!f) throw new Error('Unerwartete Datei');
+  if (!f) throw new Error(T('Unerwartete Datei'));
   S.prog.index = m.i; S.prog.name = f.path;
   // Fortsetzen: dieselbe Datei an derselben Stelle weiterschreiben (Prüfsumme läuft weiter).
   const off = Number(m.off) || 0;
   if (off > 0) {
-    if (!rx.cur || rx.cur.index !== m.i || rx.cur.bytes !== off) throw new Error('Fortsetzen nicht möglich');
+    if (!rx.cur || rx.cur.index !== m.i || rx.cur.bytes !== off) throw new Error(T('Fortsetzen nicht möglich'));
     return;
   }
   // Neu beginnen: eine angefangene Fassung dieser Datei verwerfen.
@@ -958,7 +1091,7 @@ async function rxOpen(m) {
     if (rx.cur.writable) await rx.cur.writable.abort().catch(() => {});
   }
   rx.completed = m.i;
-  rx.cur = { index: m.i, path: f.path, size: f.size, hash: new Sha256(), chunks: [], writable: null, bytes: 0 };
+  rx.cur = { index: m.i, path: f.path, size: f.size, hash: new Sha256(), chunks: [], crc: 0, writable: null, bytes: 0 };
   if (rx.mode === 'file') {
     rx.cur.writable = await rx.fileHandle.createWritable();
   } else if (rx.mode === 'dir') {
@@ -973,10 +1106,10 @@ async function rxOpen(m) {
 /** Schreibt einen empfangenen Block und bestätigt regelmäßig den Stand. */
 async function rxChunk(bytes) {
   const rx = S.rx;
-  if (!rx.cur) throw new Error('Daten ohne Datei');
+  if (!rx.cur) throw new Error(T('Daten ohne Datei'));
   rx.cur.hash.update(bytes);
   if (rx.cur.writable) await rx.cur.writable.write(bytes);
-  else rx.cur.chunks.push(bytes);
+  else { rx.cur.chunks.push(bytes); rx.cur.crc = crc32(bytes, rx.cur.crc); }
   rx.cur.bytes += bytes.length;
   rx.received += bytes.length;
   S.prog.done = rx.received;
@@ -986,15 +1119,19 @@ async function rxChunk(bytes) {
 /** Schließt eine Datei ab und prüft die Prüfsumme. */
 async function rxClose(m) {
   const rx = S.rx, cur = rx.cur;
-  if (!cur) throw new Error('Dateiende ohne Datei');
+  if (!cur) throw new Error(T('Dateiende ohne Datei'));
   const ok = cur.hash.hex() === String(m.sha256).toLowerCase();
   if (cur.writable) {
     await cur.writable.close();
   } else if (ok) {
     // Speicher-Fallback: erst merken – gespeichert wird nach der Bestätigung an den Absender (rxDone),
     // weil manche Browser (iPhone) beim Download die Seite verlassen und die Verbindung kappen.
-    const name = safeParts(cur.path).join('_') || 'datei';
-    rx.saved.push({ name, url: URL.createObjectURL(new Blob(cur.chunks)) });
+    const parts = safeParts(cur.path);
+    rx.saved.push({
+      name: parts.join('_') || 'datei',          // einzeln: Ordner im Namen
+      path: parts.join('/') || 'datei',          // im ZIP: echte Ordner
+      blob: new Blob(cur.chunks), size: cur.bytes, crc: cur.crc, url: null,
+    });
     cur.chunks = [];
   }
   if (!ok) rx.bad = true;
@@ -1009,18 +1146,126 @@ async function rxDone() {
   send({ t: 'prog', bytes: rx.received });
   send({ t: 'ack', ok: !rx.bad });
   const inMemory = rx.saved.length > 0;
-  finish(!rx.bad, rx.bad ? 'Mindestens eine Datei kam beschädigt an und wurde verworfen.'
-    : inMemory ? 'Alle Dateien sind angekommen.' : 'Alle Dateien wurden gespeichert.');
+  finish(!rx.bad, rx.bad ? T('Mindestens eine Datei kam beschädigt an und wurde verworfen.')
+    : inMemory ? T('Alle Dateien sind angekommen.') : T('Alle Dateien wurden gespeichert.'));
   if (inMemory) saveDownloads();
 }
 
-/** Bietet die Dateien aus dem Speicher als Downloads an (nacheinander, sonst blockieren Browser). */
+/** Speichert die Dateien aus dem Speicher: mehrere als ein ZIP (ein Download), sonst einzeln. */
 function saveDownloads() {
+  const saved = S.rx.saved;
+  if (useZip()) {
+    if (!S.rx.zipUrl) S.rx.zipUrl = URL.createObjectURL(buildZip(saved));
+    download(zipName(saved), S.rx.zipUrl);
+  } else {
+    saveSeparately();
+  }
+}
+
+/** Jede Datei als eigener Download (nacheinander, sonst blockieren Browser). */
+function saveSeparately() {
   S.rx.saved.forEach((f, i) => setTimeout(() => {
-    const a = document.createElement('a');
-    a.href = f.url; a.download = f.name;
-    document.body.appendChild(a); a.click(); a.remove();
+    if (!f.url) f.url = URL.createObjectURL(f.blob);
+    download(f.name, f.url);
   }, i * 400));
+}
+
+/** Startet einen Download über einen unsichtbaren Link. */
+function download(name, url) {
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+// ======================================================================
+// ZIP (mehrere Dateien als ein Download – v. a. fürs Handy)
+// ======================================================================
+
+/** Tabelle für die CRC32-Prüfsumme (wie in jedem ZIP). */
+const CRC_TABLE = (() => {
+  const t = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c;
+  }
+  return t;
+})();
+
+/** CRC32 fortlaufend: crc32(b, crc32(a)) ergibt dasselbe wie crc32(a + b). */
+function crc32(bytes, crc) {
+  let c = (crc ^ -1) | 0;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ -1) >>> 0;
+}
+
+/** ZIP nur bei mehreren Dateien und innerhalb der Grenzen des einfachen ZIP-Formats (4 GB, 65 535 Dateien). */
+function useZip() {
+  const saved = S.rx.saved;
+  if (saved.length < 2 || saved.length > 65000) return false;
+  const total = saved.reduce((a, f) => a + 76 + 2 * new TextEncoder().encode(f.path).length + f.size, 22);
+  return total < 0xFFFFFFFF;
+}
+
+/** Name des ZIPs: gemeinsamer Ordner ("Urlaub.zip"), sonst mit Datum. */
+function zipName(files) {
+  const first = files[0].path.split('/')[0];
+  if (files.every(f => f.path.includes('/') && f.path.split('/')[0] === first)) return first + '.zip';
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `DataTransfer ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.zip`;
+}
+
+/**
+ * Baut ein ZIP ohne Kompression (Fotos und Videos sind ohnehin schon gepackt).
+ * Aufbau je Datei: Kopf + Name + Daten; am Ende das Inhaltsverzeichnis. Namen in UTF-8.
+ */
+function buildZip(files) {
+  const enc = new TextEncoder(), parts = [], central = [];
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.path);
+    // Kopf vor den Daten (local file header)
+    const head = new DataView(new ArrayBuffer(30));
+    head.setUint32(0, 0x04034b50, true);    // Kennung
+    head.setUint16(4, 20, true);            // benötigte Version 2.0
+    head.setUint16(6, 0x0800, true);        // Namen in UTF-8
+    head.setUint16(8, 0, true);             // ohne Kompression
+    head.setUint16(10, time, true);
+    head.setUint16(12, date, true);
+    head.setUint32(14, f.crc, true);
+    head.setUint32(18, f.size, true);       // Größe gepackt
+    head.setUint32(22, f.size, true);       // Größe original
+    head.setUint16(26, name.length, true);
+    parts.push(head, name, f.blob);
+    // Eintrag im Inhaltsverzeichnis (central directory)
+    const entry = new DataView(new ArrayBuffer(46));
+    entry.setUint32(0, 0x02014b50, true);
+    entry.setUint16(4, 20, true);
+    entry.setUint16(6, 20, true);
+    entry.setUint16(8, 0x0800, true);
+    entry.setUint16(12, time, true);
+    entry.setUint16(14, date, true);
+    entry.setUint32(16, f.crc, true);
+    entry.setUint32(20, f.size, true);
+    entry.setUint32(24, f.size, true);
+    entry.setUint16(28, name.length, true);
+    entry.setUint32(42, offset, true);      // wo der Kopf dieser Datei steht
+    central.push(entry, name);
+    offset += 30 + name.length + f.size;
+  }
+  const dirSize = central.reduce((a, p) => a + p.byteLength, 0);
+  // Abschluss (end of central directory)
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, dirSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end], { type: 'application/zip' });
 }
 
 // ======================================================================
@@ -1029,7 +1274,7 @@ function saveDownloads() {
 
 function showPick() {
   show('pick');
-  setStatus('Verbunden', true);
+  setStatus(T('Verbunden'), true);
 }
 
 $('drop').onclick = e => { if (e.target.id !== 'btn-folder') $('pick-files').click(); };
@@ -1073,7 +1318,7 @@ function offerFiles(list) {
   sendManifest();
   show('wait');
   setWait(filesLabel(list.length) + ' · ' + fmtBytes(S.tx.files.reduce((a, f) => a + f.file.size, 0)),
-    'Warte auf Bestätigung …');
+    T('Warte auf Bestätigung …'));
 }
 
 /** Schickt die Liste der gewählten Dateien (auch erneut nach einem Abbruch). */
@@ -1148,7 +1393,7 @@ async function txStart(resume) {
     }
     if (alive()) send({ t: 'done' });
   } catch (e) {
-    if (alive()) fail('Fehler beim Lesen der Datei: ' + (e && e.message || e));
+    if (alive()) fail(T('Fehler beim Lesen der Datei: {0}', e && e.message || e));
   }
 }
 
@@ -1159,7 +1404,7 @@ async function txStart(resume) {
 function startProgress(sending, total, count) {
   const p = S.prog;
   Object.assign(p, { total, count, done: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: performance.now() });
-  $('prog-head').textContent = sending ? 'WIRD GESENDET' : 'WIRD EMPFANGEN';
+  $('prog-head').textContent = T(sending ? 'WIRD GESENDET' : 'WIRD EMPFANGEN');
   show('progress');
   clearInterval(p.interval);
   p.interval = setInterval(renderProgress, 200);
@@ -1179,17 +1424,18 @@ function renderProgress() {
   $('prog-percent').textContent = Math.floor(f * 100) + ' %';
   $('prog-bar').style.width = (f * 100).toFixed(2) + '%';
   if (S.resume.active) {
-    $('prog-speed').textContent = 'Verbindung unterbrochen – verbinde neu …';
+    $('prog-speed').textContent = T('Verbindung unterbrochen – verbinde neu …');
     $('prog-eta').textContent = '';
   } else if (p.speed > 1) {
     $('prog-speed').textContent = fmtSpeed(p.speed);
-    $('prog-eta').textContent = 'noch ' + fmtTime((p.total - p.done) / p.speed);
+    $('prog-eta').textContent = T('noch {0}', fmtTime((p.total - p.done) / p.speed));
   }
   $('prog-name').textContent = p.name || '\u00a0';
-  $('prog-detail').textContent = (p.count > 1 ? `Datei ${p.index + 1} von ${p.count} · ` : '') + fmtBytes(p.done) + ' von ' + fmtBytes(p.total);
+  const bytes = T('{0} von {1}', fmtBytes(p.done), fmtBytes(p.total));
+  $('prog-detail').textContent = p.count > 1 ? T('Datei {0} von {1}', p.index + 1, p.count) + ' · ' + bytes : bytes;
 }
 
-$('btn-cancel').onclick = () => fail('Übertragung abgebrochen.');
+$('btn-cancel').onclick = () => fail(T('Übertragung abgebrochen.'));
 
 // ======================================================================
 // Ende
@@ -1210,18 +1456,21 @@ function finish(ok, message, detail) {
   if (ok) renderProgress();
   $('done-ok').style.display = ok ? '' : 'none';
   $('done-err').style.display = ok ? 'none' : '';
-  $('done-title').textContent = ok ? 'Fertig' : 'Nicht abgeschlossen';
+  $('done-title').textContent = ok ? T('Fertig') : T('Nicht abgeschlossen');
   $('done-text').textContent = message;
-  $('done-detail').textContent = detail ? 'Details: ' + detail : '';
+  $('done-detail').textContent = detail ? T('Details: {0}', detail) : '';
   // "Erneut versuchen" nur, wenn noch gar keine Daten geflossen sind.
   $('btn-retry').hidden = ok || !S.code || S.tx.started || S.rx.received > 0;
   // Über den Server ging es nicht, aber der Link kennt die WLAN-Adresse der App: Wechsel anbieten.
   $('btn-lan').hidden = ok || SERVED_BY_APP || !S.lan || S.tx.started || S.rx.received > 0;
   // Speicher-Modus: Knopf zum (erneuten) Speichern, z. B. wenn das iPhone den Download nicht startet.
-  $('btn-save').hidden = !ok || !S.rx.saved.length;
-  $('btn-save').textContent = S.rx.saved.length > 1 ? S.rx.saved.length + ' Dateien speichern' : 'Datei speichern';
+  const n = S.rx.saved.length;
+  $('btn-save').hidden = !ok || !n;
+  $('btn-save').textContent = useZip() ? T('Als ZIP speichern ({0} Dateien)', n)
+    : n > 1 ? T('{0} Dateien speichern', n) : T('Datei speichern');
+  $('btn-save-single').hidden = !ok || !useZip();
   show('done');
-  setStatus(ok ? 'Abgeschlossen' : 'Getrennt', false);
+  setStatus(ok ? T('Abgeschlossen') : T('Getrennt'), false);
   // Offene Schreibvorgänge verwerfen.
   if (S.rx.cur && S.rx.cur.writable) S.rx.cur.writable.abort().catch(() => {});
   setTimeout(() => {
@@ -1241,6 +1490,7 @@ $('btn-retry').onclick = () => location.reload();
 // Wird im selben Tab ein neuer Link geöffnet, ändert sich nur der #-Teil – dann frisch starten.
 window.addEventListener('hashchange', () => location.reload());
 $('btn-save').onclick = () => saveDownloads();
+$('btn-save-single').onclick = () => saveSeparately();
 $('btn-lan').onclick = () => { location.href = 'http://' + S.lan + '/#' + S.code; };
 
 // Warnung beim Schließen, solange eine Übertragung läuft.
@@ -1253,8 +1503,9 @@ window.addEventListener('beforeunload', e => {
 // ======================================================================
 
 (function init() {
+  translatePage();
   if (!window.RTCPeerConnection) {
-    finish(false, 'Dieser Browser unterstützt keine direkten Verbindungen (WebRTC). Bitte einen aktuellen Browser verwenden.');
+    finish(false, T('Dieser Browser unterstützt keine direkten Verbindungen (WebRTC). Bitte einen aktuellen Browser verwenden.'));
     return;
   }
   // Code aus dem Link (#K7M29Q) – sonst Eingabefeld zeigen.
@@ -1263,7 +1514,7 @@ window.addEventListener('beforeunload', e => {
   show('code');
   const go = () => {
     const c = normalizeCode($('code').value);
-    if (!c) { $('code-hint').textContent = 'Der Code hat 6 Zeichen, z. B. K7M-29Q.'; $('code-hint').className = 'small err-text'; return; }
+    if (!c) { $('code-hint').textContent = T('Der Code hat 6 Zeichen, z. B. K7M-29Q.'); $('code-hint').className = 'small err-text'; return; }
     connect(c);
   };
   $('btn-connect').onclick = go;
