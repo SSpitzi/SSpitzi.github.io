@@ -208,7 +208,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-08c';
+const PAGE_VERSION = '2026-12-09a';
 
 /** STUN-Server: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
@@ -228,6 +228,8 @@ const MEMORY_WARN = 1024 * 1024 * 1024;  // ab 1 GB Hinweis beim Speicher-Fallba
 const RELAY_ATTEMPTS = 3;                // Versuche beim Vermittlungsserver
 const LAN_TIMEOUT_MS = 10000;            // max. Dauer der WLAN-Direktverbindung
 const TOTAL_TIMEOUT_MS = 45000;          // max. Dauer des gesamten Verbindungsaufbaus
+const RESUME_WINDOW_MS = 120000;         // so lange wird nach einem Abbruch neu verbunden (Fortsetzen)
+const RESUME_TIMEOUT_MS = 20000;         // max. Dauer eines Wiederverbindungs-Versuchs
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 // ======================================================================
@@ -454,10 +456,15 @@ const S = {
   connected: false, finished: false, timer: null,
   ice: DEFAULT_ICE, stage: 'signal', candLocal: new Set(), candRemote: new Set(),
   queue: Promise.resolve(),
+  gen: 0,                                                   // Nummer der aktuellen Verbindung
+  rid: null,                                                // Kennung zum Fortsetzen (bleibt pro Tab und Code)
+  resume: { active: false, since: 0, attempt: 0, retry: null },
   prog: { total: 0, done: 0, count: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: 0, interval: null },
   rx: { files: [], total: 0, mode: 'memory', fileHandle: null, dir: null, cur: null, received: 0, lastAck: 0, bad: false,
-        saved: [] },   // saved: fertige Dateien im Speicher-Modus ({name, url}), werden am Ende gespeichert
-  tx: { files: [], sent: 0, acked: 0, waiter: null, started: false },
+        saved: [],        // fertige Dateien im Speicher-Modus ({name, url}), werden am Ende gespeichert
+        accepted: false,  // angenommen → nach einem Abbruch ohne Rückfrage fortsetzen
+        completed: 0 },   // Anzahl fertiger Dateien = Index der aktuellen Datei
+  tx: { files: [], sent: 0, acked: 0, waiter: null, started: false, gen: 0 },
 };
 
 // ======================================================================
@@ -577,7 +584,12 @@ function setupPeer(onEarlyFail) {
       if (S.pc !== pc) return;
       S.connected = true; clearTimeout(S.timer);
       setStatus('Verbunden', true);
-      setWait('Verbunden', 'Warte auf die Gegenseite …');
+      if (S.resume.active) {
+        // Wieder da – die Gegenseite schickt gleich die Dateiliste, dann geht es an derselben Stelle weiter.
+        Object.assign(S.resume, { active: false, since: 0, attempt: 0 });
+      } else {
+        setWait('Verbunden', 'Warte auf die Gegenseite …');
+      }
       resolve();
     };
   });
@@ -585,18 +597,20 @@ function setupPeer(onEarlyFail) {
   pc.addEventListener('icecandidate', e => { if (S.pc === pc && e.candidate) noteCandidate(S.candLocal, e.candidate.candidate); });
   pc.onconnectionstatechange = () => {
     if (S.pc !== pc || pc.connectionState !== 'failed') return;
-    if (S.connected) { fail('Die Verbindung ist abgebrochen.'); return; }
+    if (S.connected) { netFail('Die Verbindung ist abgebrochen.'); return; }
     const f = iceFailure();
     onEarlyFail(f.message, f.detail);
   };
-  dc.onclose = () => { if (S.pc === pc && S.connected && !S.finished) fail('Die Verbindung wurde getrennt.'); };
+  dc.onclose = () => { if (S.pc === pc && S.connected && !S.finished) netFail('Die Verbindung wurde getrennt.'); };
   dc.onbufferedamountlow = () => wake();
   dc.onmessage = e => {
     if (S.pc !== pc) return;
     const data = e.data;
     // Bestätigungen sofort verarbeiten (Flusskontrolle), alles andere der Reihe nach.
     if (typeof data === 'string' && data.startsWith('{"t":"prog"')) { handle(data); return; }
-    S.queue = S.queue.then(() => handle(data)).catch(err => fail('Fehler: ' + (err && err.message || err)));
+    // Nachrichten einer alten (abgebrochenen) Verbindung nicht mehr verarbeiten.
+    const gen = S.gen;
+    S.queue = S.queue.then(() => gen === S.gen && handle(data)).catch(err => fail('Fehler: ' + (err && err.message || err)));
   };
   return { pc, dc, opened };
 }
@@ -610,20 +624,24 @@ function resetPeer() {
 }
 
 /** Baut die Verbindung auf: zuerst direkt im WLAN (falls möglich), sonst über den Vermittlungsserver. */
-async function connect(code) {
+async function connect(code, resuming) {
   S.code = code;
-  history.replaceState(null, '', location.pathname + location.search + '#' + code + (S.lan ? '@' + S.lan : '')
-    + (S.relayParam ? '&r=' + S.relayParam : ''));
-  show('wait');
-  setWait('Verbinde mit ' + prettyCode(code) + ' …', 'Direkte, verschlüsselte Verbindung wird aufgebaut.');
-  setStatus('Verbinde …');
+  if (!S.rid) S.rid = resumeIdFor(code);
+  if (!resuming) {
+    history.replaceState(null, '', location.pathname + location.search + '#' + code + (S.lan ? '@' + S.lan : '')
+      + (S.relayParam ? '&r=' + S.relayParam : ''));
+    show('wait');
+    setWait('Verbinde mit ' + prettyCode(code) + ' …', 'Direkte, verschlüsselte Verbindung wird aufgebaut.');
+  }
+  setStatus(resuming ? 'Verbinde neu …' : 'Verbinde …');
   S.timer = setTimeout(() => {
     if (S.connected) return;
+    if (resuming) { netFail('Die Verbindung kam nicht zurück.', stepsDetail()); return; }
     // Antwort kam an, aber die Geräte erreichen sich nicht → Netz-Problem statt falschem Code.
     if (S.stage === 'ice') { const f = iceFailure(); fail(f.message, f.detail); }
     else if (S.steps.offer) fail('Die App hat nicht geantwortet. Ist die Freigabe noch offen? Sonst bitte neu starten.', stepsDetail());
     else fail('Keine Verbindung möglich. Stimmt der Code und ist die Freigabe noch offen?', stepsDetail());
-  }, TOTAL_TIMEOUT_MS);
+  }, resuming ? RESUME_TIMEOUT_MS : TOTAL_TIMEOUT_MS);
   S.ice = await iceReady;
   if (S.relay) S.ice = S.ice.concat([S.relay]);   // Weiterleitungs-Server der App mitbenutzen
 
@@ -698,7 +716,7 @@ function connectRelay(code, attempt) {
 
   const remote = 'dta-' + code.toLowerCase();
   const connectionId = 'dc_' + rand(10);
-  const { pc } = setupPeer((msg, detail) => fail(msg, detail));
+  const { pc } = setupPeer((msg, detail) => netFail(msg, detail));
   let remoteSet = false;
   const pending = [];
 
@@ -732,7 +750,7 @@ function connectRelay(code, attempt) {
         noteCandidate(S.candRemote, c.candidate);
         if (remoteSet) pc.addIceCandidate(c).catch(() => {}); else pending.push(c);
       } else if (type === 'EXPIRE' && !S.connected) {
-        fail('Unter diesem Code ist gerade niemand erreichbar. Ist die Freigabe noch offen?');
+        netFail('Unter diesem Code ist gerade niemand erreichbar. Ist die Freigabe noch offen?');
       } else if (type === 'LEAVE' && !S.connected) {
         fail('Die Gegenseite hat die Freigabe beendet.');
       }
@@ -744,7 +762,7 @@ function connectRelay(code, attempt) {
         resetPeer();
         setTimeout(() => { if (!S.finished) connectRelay(code, attempt + 1); }, 1500 * attempt);
       } else {
-        fail('Der Vermittlungsserver ist nicht erreichbar. Prüfe die Internetverbindung dieses Geräts.', detail);
+        netFail('Der Vermittlungsserver ist nicht erreichbar. Prüfe die Internetverbindung dieses Geräts.', detail);
       }
     },
   });
@@ -763,6 +781,66 @@ function connectRelay(code, attempt) {
 function send(obj) { if (S.dc && S.dc.readyState === 'open') S.dc.send(JSON.stringify(obj)); }
 
 // ======================================================================
+// Fortsetzen nach Abbruch
+// ======================================================================
+
+/** Kennung zum Fortsetzen – bleibt für diesen Tab und Code gleich, auch nach dem Neuladen. */
+function resumeIdFor(code) {
+  const key = 'dt-rid-' + code;
+  let rid = null;
+  try { rid = sessionStorage.getItem(key); } catch {}
+  if (!rid) {
+    rid = rand(16).toLowerCase();
+    try { sessionStorage.setItem(key, rid); } catch {}
+  }
+  return rid;
+}
+
+/** @returns true, solange eine Übertragung läuft, die nach einem Abbruch fortgesetzt werden kann */
+function transferRunning() { return S.tx.started || S.rx.accepted; }
+
+/** Netzwerkfehler: während einer Übertragung neu verbinden und fortsetzen, sonst Fehler anzeigen. */
+function netFail(message, detail) {
+  if (S.finished) return;
+  if (!S.code || !transferRunning()) { fail(message, detail); return; }
+  if (!S.resume.since) S.resume.since = Date.now();
+  if (Date.now() - S.resume.since > RESUME_WINDOW_MS) {
+    fail('Die Verbindung ist abgebrochen und kam nicht zurück.', detail || stepsDetail());
+    return;
+  }
+  scheduleResume();
+}
+
+/** Alte Verbindung schließen und nach kurzer Pause neu verbinden (Wartezeit wächst bis 10 s). */
+function scheduleResume() {
+  clearTimeout(S.timer); clearTimeout(S.resume.retry);
+  S.resume.active = true;
+  S.gen++; S.tx.gen++;                 // alte Nachrichten und Sendeschleife stilllegen
+  try { if (S.sig) S.sig.close(); } catch {}
+  S.sig = null;
+  resetPeer();
+  S.steps = { server: false, offer: false, answer: false };
+  S.queue = Promise.resolve();
+  S.tx.started = false; wake();
+  S.resume.attempt++;
+  setStatus('Verbinde neu …');
+  renderProgress();
+  S.resume.retry = setTimeout(() => { if (!S.finished) connect(S.code, true); }, Math.min(2000 * S.resume.attempt, 10000));
+}
+
+/** @returns true wenn beide Listen dieselben Dateien (Pfad und Größe) enthalten */
+function sameFiles(a, b) {
+  return a.length === b.length && a.every((f, i) => f.path === String(b[i].path) && f.size === Number(b[i].size));
+}
+
+/** Empfänger: Dieselbe Übertragung wie vor dem Abbruch → ohne Rückfrage dort weitermachen. */
+function resumeReceive() {
+  const rx = S.rx;
+  rx.lastAck = rx.received;
+  send({ t: 'accept', resume: { i: rx.completed, off: rx.cur ? rx.cur.bytes : 0 } });
+}
+
+// ======================================================================
 // Protokoll: eingehende Nachrichten
 // ======================================================================
 
@@ -772,12 +850,19 @@ async function handle(data) {
   const m = JSON.parse(data);
   switch (m.t) {
     case 'hello':
-      send({ t: 'peer', name: deviceName() });   // für die Empfängerliste der App
+      send({ t: 'peer', name: deviceName(), rid: S.rid });   // Name für die Liste der App, Kennung zum Fortsetzen
       if (m.role === 'send') setWait(null, 'Warte auf die Dateiliste …');
-      else if (m.role === 'receive') showPick();
+      else if (m.role === 'receive') {
+        // Nach einem Abbruch dieselben Dateien wieder anbieten – die App setzt dann fort.
+        if (S.tx.files.length) sendManifest();
+        else showPick();
+      }
       break;
-    case 'manifest': showOffer(m); break;
-    case 'accept': txStart(); break;                      // bewusst nicht awaiten
+    case 'manifest':
+      if (S.rx.accepted && sameFiles(S.rx.files, m.files)) resumeReceive();
+      else showOffer(m);
+      break;
+    case 'accept': txStart(m.resume); break;              // bewusst nicht awaiten
     case 'reject': finish(false, 'Die Gegenseite hat die Übertragung abgelehnt.'); break;
     case 'prog':
       S.tx.acked = Math.max(S.tx.acked, m.bytes || 0);
@@ -801,6 +886,11 @@ async function handle(data) {
 
 /** Zeigt die angebotenen Dateien an. */
 function showOffer(m) {
+  // Andere Dateien als vor dem Abbruch: alten Stand verwerfen.
+  if (S.rx.accepted) {
+    if (S.rx.cur && S.rx.cur.writable) S.rx.cur.writable.abort().catch(() => {});
+    Object.assign(S.rx, { cur: null, received: 0, lastAck: 0, bad: false, saved: [], accepted: false, completed: 0 });
+  }
   S.rx.files = m.files.map(f => ({ path: String(f.path), size: Number(f.size) }));
   S.rx.total = S.rx.files.reduce((a, f) => a + f.size, 0);
   $('offer-size').textContent = filesLabel(S.rx.files.length) + ' · ' + fmtBytes(S.rx.total);
@@ -835,6 +925,7 @@ $('btn-accept').onclick = async () => {
   }
   $('btn-accept').disabled = true; $('btn-reject').disabled = true;
   startProgress(false, rx.total, rx.files.length);
+  rx.accepted = true; rx.completed = 0;
   send({ t: 'accept' });
 };
 $('btn-reject').onclick = () => { send({ t: 'reject' }); finish(false, 'Übertragung abgelehnt.'); };
@@ -854,7 +945,20 @@ async function rxOpen(m) {
   const rx = S.rx;
   const f = rx.files[m.i];
   if (!f) throw new Error('Unerwartete Datei');
-  rx.cur = { path: f.path, size: f.size, hash: new Sha256(), chunks: [], writable: null };
+  S.prog.index = m.i; S.prog.name = f.path;
+  // Fortsetzen: dieselbe Datei an derselben Stelle weiterschreiben (Prüfsumme läuft weiter).
+  const off = Number(m.off) || 0;
+  if (off > 0) {
+    if (!rx.cur || rx.cur.index !== m.i || rx.cur.bytes !== off) throw new Error('Fortsetzen nicht möglich');
+    return;
+  }
+  // Neu beginnen: eine angefangene Fassung dieser Datei verwerfen.
+  if (rx.cur) {
+    rx.received -= rx.cur.bytes;
+    if (rx.cur.writable) await rx.cur.writable.abort().catch(() => {});
+  }
+  rx.completed = m.i;
+  rx.cur = { index: m.i, path: f.path, size: f.size, hash: new Sha256(), chunks: [], writable: null, bytes: 0 };
   if (rx.mode === 'file') {
     rx.cur.writable = await rx.fileHandle.createWritable();
   } else if (rx.mode === 'dir') {
@@ -864,7 +968,6 @@ async function rxOpen(m) {
     for (const p of parts) dir = await dir.getDirectoryHandle(p, { create: true });
     rx.cur.writable = await (await uniqueFileHandle(dir, name)).createWritable();
   }
-  S.prog.index = m.i; S.prog.name = f.path;
 }
 
 /** Schreibt einen empfangenen Block und bestätigt regelmäßig den Stand. */
@@ -874,6 +977,7 @@ async function rxChunk(bytes) {
   rx.cur.hash.update(bytes);
   if (rx.cur.writable) await rx.cur.writable.write(bytes);
   else rx.cur.chunks.push(bytes);
+  rx.cur.bytes += bytes.length;
   rx.received += bytes.length;
   S.prog.done = rx.received;
   if (rx.received - rx.lastAck >= ACK_EVERY) { rx.lastAck = rx.received; send({ t: 'prog', bytes: rx.received }); }
@@ -895,6 +999,7 @@ async function rxClose(m) {
   }
   if (!ok) rx.bad = true;
   rx.cur = null;
+  rx.completed++;
 }
 
 /** Alle Dateien sind da: Ergebnis an den Sender melden. */
@@ -965,10 +1070,17 @@ async function walkEntry(entry, prefix, out) {
 function offerFiles(list) {
   if (!list.length || S.tx.files.length) return;
   S.tx.files = list;
+  sendManifest();
+  show('wait');
+  setWait(filesLabel(list.length) + ' · ' + fmtBytes(S.tx.files.reduce((a, f) => a + f.file.size, 0)),
+    'Warte auf Bestätigung …');
+}
+
+/** Schickt die Liste der gewählten Dateien (auch erneut nach einem Abbruch). */
+function sendManifest() {
+  const list = S.tx.files;
   const total = list.reduce((a, f) => a + f.file.size, 0);
   send({ t: 'manifest', files: list.map(f => ({ path: f.path, size: f.file.size })), total });
-  show('wait');
-  setWait(filesLabel(list.length) + ' · ' + fmtBytes(total), 'Warte auf Bestätigung …');
 }
 
 /** Weckt den Sendevorgang auf (Puffer leer oder neue Bestätigung). */
@@ -981,37 +1093,62 @@ async function waitCapacity() {
   }
 }
 
-/** Sendet alle Dateien blockweise. */
-async function txStart() {
+/**
+ * Sendet alle Dateien blockweise.
+ * @param resume beim Fortsetzen {i, off}: Dateien vor i hat der Empfänger, von Datei i schon off Bytes
+ */
+async function txStart(resume) {
   const tx = S.tx;
   if (tx.started || !tx.files.length) return;
   tx.started = true;
+  const gen = tx.gen;                                        // ändert sich bei einem Abbruch → Schleife endet
+  const alive = () => !S.finished && tx.gen === gen;
   const total = tx.files.reduce((a, f) => a + f.file.size, 0);
-  startProgress(true, total, tx.files.length);
+
+  // Fortsetzungspunkt prüfen – bei Unsinn einfach von vorn.
+  let startI = 0, startOff = 0;
+  if (resume && Number.isInteger(resume.i) && resume.i >= 0 && resume.i <= tx.files.length) {
+    const off = Number(resume.off) || 0;
+    const size = resume.i < tx.files.length ? tx.files[resume.i].file.size : 0;
+    if (off >= 0 && off <= size) { startI = resume.i; startOff = off; }
+  }
+  const base = tx.files.slice(0, startI).reduce((a, f) => a + f.file.size, 0) + startOff;
+  if (!S.prog.interval) startProgress(true, total, tx.files.length);
+  tx.sent = base; tx.acked = base; S.prog.done = base;
+
   try {
-    for (let i = 0; i < tx.files.length; i++) {
+    for (let i = startI; i < tx.files.length; i++) {
       const { file, path } = tx.files[i];
+      const skip = i === startI ? startOff : 0;
       S.prog.index = i; S.prog.name = path;
-      send({ t: 'file', i, path, size: file.size });
+      send({ t: 'file', i, path, size: file.size, off: skip });
       const hash = new Sha256();
+      // Schon übertragenen Anfang nur in die Prüfsumme einrechnen.
+      for (let off = 0; off < skip; ) {
+        const slice = new Uint8Array(await file.slice(off, Math.min(off + 1024 * 1024, skip)).arrayBuffer());
+        if (!alive()) return;
+        hash.update(slice);
+        off += slice.length;
+      }
       // In 1-MB-Stücken lesen und in 64-KB-Blöcken senden.
-      for (let off = 0; off < file.size; ) {
+      for (let off = skip; off < file.size; ) {
         const slice = new Uint8Array(await file.slice(off, off + 1024 * 1024).arrayBuffer());
         for (let p = 0; p < slice.length; p += CHUNK) {
           const part = slice.subarray(p, Math.min(p + CHUNK, slice.length));
           await waitCapacity();
-          if (S.finished) return;
+          if (!alive()) return;
           S.dc.send(part);
           hash.update(part);
           tx.sent += part.length;
         }
         off += slice.length;
       }
+      if (!alive()) return;
       send({ t: 'eof', i, sha256: hash.hex() });
     }
-    send({ t: 'done' });
+    if (alive()) send({ t: 'done' });
   } catch (e) {
-    fail('Fehler beim Lesen der Datei: ' + (e && e.message || e));
+    if (alive()) fail('Fehler beim Lesen der Datei: ' + (e && e.message || e));
   }
 }
 
@@ -1041,7 +1178,10 @@ function renderProgress() {
   const f = p.total > 0 ? Math.min(1, p.done / p.total) : (p.done > 0 ? 1 : 0);
   $('prog-percent').textContent = Math.floor(f * 100) + ' %';
   $('prog-bar').style.width = (f * 100).toFixed(2) + '%';
-  if (p.speed > 1) {
+  if (S.resume.active) {
+    $('prog-speed').textContent = 'Verbindung unterbrochen – verbinde neu …';
+    $('prog-eta').textContent = '';
+  } else if (p.speed > 1) {
     $('prog-speed').textContent = fmtSpeed(p.speed);
     $('prog-eta').textContent = 'noch ' + fmtTime((p.total - p.done) / p.speed);
   }
@@ -1064,7 +1204,8 @@ $('btn-cancel').onclick = () => fail('Übertragung abgebrochen.');
 function finish(ok, message, detail) {
   if (S.finished) return;
   S.finished = true;
-  clearTimeout(S.timer);
+  clearTimeout(S.timer); clearTimeout(S.resume.retry);
+  S.resume.active = false;
   clearInterval(S.prog.interval);
   if (ok) renderProgress();
   $('done-ok').style.display = ok ? '' : 'none';
