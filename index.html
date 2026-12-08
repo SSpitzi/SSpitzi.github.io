@@ -186,6 +186,7 @@
     <h1 id="done-title">Fertig</h1>
     <div class="muted" id="done-text"></div>
     <div class="detail" id="done-detail"></div>
+    <button class="accent" id="btn-save" hidden>Speichern</button>
     <button class="ghost" id="btn-retry" hidden>Erneut versuchen</button>
     <button class="accent" id="btn-lan" hidden>Im selben WLAN? Direkt verbinden</button>
   </section>
@@ -420,7 +421,8 @@ const S = {
   ice: DEFAULT_ICE, stage: 'signal', candLocal: new Set(), candRemote: new Set(),
   queue: Promise.resolve(),
   prog: { total: 0, done: 0, count: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: 0, interval: null },
-  rx: { files: [], total: 0, mode: 'memory', fileHandle: null, dir: null, cur: null, received: 0, lastAck: 0, bad: false },
+  rx: { files: [], total: 0, mode: 'memory', fileHandle: null, dir: null, cur: null, received: 0, lastAck: 0, bad: false,
+        saved: [] },   // saved: fertige Dateien im Speicher-Modus ({name, url}), werden am Ende gespeichert
   tx: { files: [], sent: 0, acked: 0, waiter: null, started: false },
 };
 
@@ -487,11 +489,6 @@ async function loadIceServers() {
   }
 }
 
-/** @returns Anzahl eingerichteter Weiterleitungs-Server (TURN) */
-function turnCount() {
-  return S.ice.filter(s => [].concat(s.urls).some(u => /^turns?:/.test(u))).length;
-}
-
 /** Merkt sich die Art eines Kandidaten (host, srflx, relay …) für die Fehlerdiagnose. */
 function noteCandidate(set, candidate) {
   const m = / typ (\w+)/.exec(candidate || '');
@@ -506,13 +503,13 @@ function noteSdpCandidates(sdp) {
 /** Verständliche Meldung, wenn die Geräte sich nicht erreichen (Netz blockiert die Verbindung). */
 function iceFailure() {
   const list = set => set.size ? [...set].join(', ') : 'keine';
-  const detail = 'Wege hier: ' + list(S.candLocal) + ' · Gegenseite: ' + list(S.candRemote)
-    + ' · Weiterleitung (TURN): ' + (turnCount() ? turnCount() + ' eingerichtet' : 'nicht eingerichtet');
+  const detail = 'Wege hier: ' + list(S.candLocal) + ' · Gegenseite: ' + list(S.candRemote);
   const relayed = S.candLocal.has('relay') || S.candRemote.has('relay');
   const message = relayed
     ? 'Keine Verbindung möglich – auch der Weiterleitungs-Server war nicht erreichbar.'
     : 'Die beiden Netze lassen keine direkte Verbindung zu (typisch bei mobilen Daten). '
-      + 'Im selben WLAN klappt es sofort.';
+      + 'Im selben WLAN klappt es sofort – oder der Absender trägt in der App einen kostenlosen '
+      + 'Weiterleitungs-Server ein.';
   return { message, detail };
 }
 
@@ -841,13 +838,11 @@ async function rxClose(m) {
   if (cur.writable) {
     await cur.writable.close();
   } else if (ok) {
-    // Speicher-Fallback: Datei als normalen Download anbieten.
-    const blob = new Blob(cur.chunks);
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = safeParts(cur.path).join('_') || 'datei';
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    // Speicher-Fallback: erst merken – gespeichert wird nach der Bestätigung an den Absender (rxDone),
+    // weil manche Browser (iPhone) beim Download die Seite verlassen und die Verbindung kappen.
+    const name = safeParts(cur.path).join('_') || 'datei';
+    rx.saved.push({ name, url: URL.createObjectURL(new Blob(cur.chunks)) });
+    cur.chunks = [];
   }
   if (!ok) rx.bad = true;
   rx.cur = null;
@@ -856,9 +851,22 @@ async function rxClose(m) {
 /** Alle Dateien sind da: Ergebnis an den Sender melden. */
 async function rxDone() {
   const rx = S.rx;
+  // Zuerst dem Absender bestätigen, dann erst speichern (siehe rxClose).
   send({ t: 'prog', bytes: rx.received });
   send({ t: 'ack', ok: !rx.bad });
-  finish(!rx.bad, rx.bad ? 'Mindestens eine Datei kam beschädigt an und wurde verworfen.' : 'Alle Dateien wurden gespeichert.');
+  const inMemory = rx.saved.length > 0;
+  finish(!rx.bad, rx.bad ? 'Mindestens eine Datei kam beschädigt an und wurde verworfen.'
+    : inMemory ? 'Alle Dateien sind angekommen.' : 'Alle Dateien wurden gespeichert.');
+  if (inMemory) saveDownloads();
+}
+
+/** Bietet die Dateien aus dem Speicher als Downloads an (nacheinander, sonst blockieren Browser). */
+function saveDownloads() {
+  S.rx.saved.forEach((f, i) => setTimeout(() => {
+    const a = document.createElement('a');
+    a.href = f.url; a.download = f.name;
+    document.body.appendChild(a); a.click(); a.remove();
+  }, i * 400));
 }
 
 // ======================================================================
@@ -1019,6 +1027,9 @@ function finish(ok, message, detail) {
   $('btn-retry').hidden = ok || !S.code || S.tx.started || S.rx.received > 0;
   // Über den Server ging es nicht, aber der Link kennt die WLAN-Adresse der App: Wechsel anbieten.
   $('btn-lan').hidden = ok || SERVED_BY_APP || !S.lan || S.tx.started || S.rx.received > 0;
+  // Speicher-Modus: Knopf zum (erneuten) Speichern, z. B. wenn das iPhone den Download nicht startet.
+  $('btn-save').hidden = !ok || !S.rx.saved.length;
+  $('btn-save').textContent = S.rx.saved.length > 1 ? S.rx.saved.length + ' Dateien speichern' : 'Datei speichern';
   show('done');
   setStatus(ok ? 'Abgeschlossen' : 'Getrennt', false);
   // Offene Schreibvorgänge verwerfen.
@@ -1037,6 +1048,7 @@ function fail(message, detail) {
 }
 
 $('btn-retry').onclick = () => location.reload();
+$('btn-save').onclick = () => saveDownloads();
 $('btn-lan').onclick = () => { location.href = 'http://' + S.lan + '/#' + S.code; };
 
 // Warnung beim Schließen, solange eine Übertragung läuft.
