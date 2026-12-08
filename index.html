@@ -206,8 +206,15 @@ const SERVED_BY_APP = /*APP*/false;
 /** Öffentlicher PeerJS-Vermittlungsserver (nur für Verbindungsdaten, nie für Dateien). */
 const SIGNAL_HOST = '0.peerjs.com';
 
-/** STUN-Server: helfen beim Finden der eigenen öffentlichen Adresse. */
-const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+/** STUN-Server: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
+const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+
+/**
+ * Gemeinsame Server-Liste neben dieser Seite (STUN + TURN). App und Webseite lesen dieselbe Datei,
+ * daher lassen sich Weiterleitungs-Server ändern, ohne die App neu zu bauen.
+ */
+const ICE_FILE = 'ice.json';
+const ICE_LOAD_TIMEOUT_MS = 4000;
 
 const CHUNK = 64 * 1024;                 // Größe eines Datenblocks
 const HIGH_WATER = 8 * 1024 * 1024;      // ab so vielen Bytes im Sendepuffer pausieren
@@ -410,6 +417,7 @@ function fatalError(message) { const e = new Error(message); e.fatal = true; ret
 const S = {
   code: null, lan: parseLanHint(location.hash), sig: null, pc: null, dc: null,
   connected: false, finished: false, timer: null,
+  ice: DEFAULT_ICE, stage: 'signal', candLocal: new Set(), candRemote: new Set(),
   queue: Promise.resolve(),
   prog: { total: 0, done: 0, count: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: 0, interval: null },
   rx: { files: [], total: 0, mode: 'memory', fileHandle: null, dir: null, cur: null, received: 0, lastAck: 0, bad: false },
@@ -452,6 +460,63 @@ class Signal {
 }
 
 // ======================================================================
+// STUN-/TURN-Server
+// ======================================================================
+
+/** Wird beim Seitenstart einmal geladen; im WLAN (Seite kommt von der App) reicht STUN. */
+const iceReady = SERVED_BY_APP ? Promise.resolve(DEFAULT_ICE) : loadIceServers();
+
+/** Lädt ice.json. Bei Fehlern bleibt es bei STUN – die Seite funktioniert dann wie bisher. */
+async function loadIceServers() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ICE_LOAD_TIMEOUT_MS);
+  try {
+    const resp = await fetch(ICE_FILE, { cache: 'no-store', signal: ctrl.signal });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const json = await resp.json();
+    const list = (Array.isArray(json) ? json : json.iceServers || [])
+      .filter(s => s && (typeof s.urls === 'string' || Array.isArray(s.urls)));
+    if (!list.length) return DEFAULT_ICE;
+    new RTCPeerConnection({ iceServers: list }).close();   // ungültige Einträge hier abfangen
+    return list;
+  } catch (e) {
+    console.warn('Server-Liste nicht geladen, nutze nur STUN:', e.message);
+    return DEFAULT_ICE;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** @returns Anzahl eingerichteter Weiterleitungs-Server (TURN) */
+function turnCount() {
+  return S.ice.filter(s => [].concat(s.urls).some(u => /^turns?:/.test(u))).length;
+}
+
+/** Merkt sich die Art eines Kandidaten (host, srflx, relay …) für die Fehlerdiagnose. */
+function noteCandidate(set, candidate) {
+  const m = / typ (\w+)/.exec(candidate || '');
+  if (m) set.add(m[1]);
+}
+
+/** Merkt sich die Kandidaten aus einer SDP-Beschreibung der Gegenseite. */
+function noteSdpCandidates(sdp) {
+  (sdp || '').split(/\r?\n/).filter(l => l.startsWith('a=candidate:')).forEach(l => noteCandidate(S.candRemote, l));
+}
+
+/** Verständliche Meldung, wenn die Geräte sich nicht erreichen (Netz blockiert die Verbindung). */
+function iceFailure() {
+  const list = set => set.size ? [...set].join(', ') : 'keine';
+  const detail = 'Wege hier: ' + list(S.candLocal) + ' · Gegenseite: ' + list(S.candRemote)
+    + ' · Weiterleitung (TURN): ' + (turnCount() ? turnCount() + ' eingerichtet' : 'nicht eingerichtet');
+  const relayed = S.candLocal.has('relay') || S.candRemote.has('relay');
+  const message = relayed
+    ? 'Keine Verbindung möglich – auch der Weiterleitungs-Server war nicht erreichbar.'
+    : 'Die beiden Netze lassen keine direkte Verbindung zu (typisch bei mobilen Daten). '
+      + 'Im selben WLAN klappt es sofort.';
+  return { message, detail };
+}
+
+// ======================================================================
 // WebRTC-Verbindung
 // ======================================================================
 
@@ -461,7 +526,7 @@ class Signal {
  * @returns {{pc: RTCPeerConnection, dc: RTCDataChannel, opened: Promise}}
  */
 function setupPeer(onEarlyFail) {
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const pc = new RTCPeerConnection({ iceServers: S.ice });
   const dc = pc.createDataChannel('dta', { ordered: true });
   dc.binaryType = 'arraybuffer';
   dc.bufferedAmountLowThreshold = 1024 * 1024;
@@ -476,10 +541,13 @@ function setupPeer(onEarlyFail) {
       resolve();
     };
   });
+  // Eigene Kandidaten für die Diagnose mitschreiben (onicecandidate gehört dem jeweiligen Weg).
+  pc.addEventListener('icecandidate', e => { if (S.pc === pc && e.candidate) noteCandidate(S.candLocal, e.candidate.candidate); });
   pc.onconnectionstatechange = () => {
     if (S.pc !== pc || pc.connectionState !== 'failed') return;
-    if (S.connected) fail('Die Verbindung ist abgebrochen.');
-    else onEarlyFail('Keine direkte Verbindung möglich (Firewall oder strenges NAT).');
+    if (S.connected) { fail('Die Verbindung ist abgebrochen.'); return; }
+    const f = iceFailure();
+    onEarlyFail(f.message, f.detail);
   };
   dc.onclose = () => { if (S.pc === pc && S.connected && !S.finished) fail('Die Verbindung wurde getrennt.'); };
   dc.onbufferedamountlow = () => wake();
@@ -497,6 +565,7 @@ function setupPeer(onEarlyFail) {
 function resetPeer() {
   const pc = S.pc;
   S.pc = null; S.dc = null; S.connected = false;
+  S.stage = 'signal'; S.candLocal.clear(); S.candRemote.clear();
   try { if (pc) pc.close(); } catch {}
 }
 
@@ -508,8 +577,12 @@ async function connect(code) {
   setWait('Verbinde mit ' + prettyCode(code) + ' …', 'Direkte, verschlüsselte Verbindung wird aufgebaut.');
   setStatus('Verbinde …');
   S.timer = setTimeout(() => {
-    if (!S.connected) fail('Keine Verbindung möglich. Stimmt der Code und ist die Freigabe noch offen?');
+    if (S.connected) return;
+    // Antwort kam an, aber die Geräte erreichen sich nicht → Netz-Problem statt falschem Code.
+    if (S.stage === 'ice') { const f = iceFailure(); fail(f.message, f.detail); }
+    else fail('Keine Verbindung möglich. Stimmt der Code und ist die Freigabe noch offen?');
   }, TOTAL_TIMEOUT_MS);
+  S.ice = await iceReady;
 
   if (SERVED_BY_APP) {
     try {
@@ -565,8 +638,10 @@ async function connectLan(code) {
   if (resp.status === 409) throw fatalError('Gerade ist schon jemand anderes verbunden. Versuch es gleich noch einmal.');
   if (!resp.ok) throw new Error('WLAN-Verbindung fehlgeschlagen (HTTP ' + resp.status + ')');
   const answer = await resp.json();
+  S.stage = 'ice';
+  noteSdpCandidates(answer.sdp);
   await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-  for (const c of answer.candidates || []) pc.addIceCandidate(c).catch(() => {});
+  for (const c of answer.candidates || []) { noteCandidate(S.candRemote, c.candidate); pc.addIceCandidate(c).catch(() => {}); }
 
   setWait(null, 'Baue direkte Verbindung auf …');
   await Promise.race([opened, failed]);
@@ -580,7 +655,7 @@ function connectRelay(code, attempt) {
 
   const remote = 'dta-' + code.toLowerCase();
   const connectionId = 'dc_' + rand(10);
-  const { pc } = setupPeer(msg => fail(msg));
+  const { pc } = setupPeer((msg, detail) => fail(msg, detail));
   let remoteSet = false;
   const pending = [];
 
@@ -600,12 +675,15 @@ function connectRelay(code, attempt) {
     message: (type, src, p) => {
       if (src !== remote || S.sig !== sig) return;
       if (type === 'ANSWER' && p.sdp) {
+        S.stage = 'ice';
+        noteSdpCandidates(p.sdp.sdp || p.sdp);
         pc.setRemoteDescription({ type: 'answer', sdp: p.sdp.sdp || p.sdp })
           .then(() => { remoteSet = true; pending.splice(0).forEach(c => pc.addIceCandidate(c).catch(() => {})); })
           .catch(() => fail('Die Verbindung konnte nicht aufgebaut werden.'));
         setWait(null, 'Baue direkte Verbindung auf …');
       } else if (type === 'CANDIDATE' && p.candidate && p.candidate.candidate) {
         const c = { candidate: p.candidate.candidate, sdpMid: p.candidate.sdpMid, sdpMLineIndex: p.candidate.sdpMLineIndex };
+        noteCandidate(S.candRemote, c.candidate);
         if (remoteSet) pc.addIceCandidate(c).catch(() => {}); else pending.push(c);
       } else if (type === 'EXPIRE' && !S.connected) {
         fail('Unter diesem Code ist gerade niemand erreichbar. Ist die Freigabe noch offen?');
