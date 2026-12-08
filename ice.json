@@ -1,0 +1,6 @@
+{
+  "_hinweis": "STUN-/TURN-Server für App UND Webseite. Liegt neben index.html auf GitHub Pages; Änderungen wirken sofort, ohne die App neu zu bauen. TURN-Einträge brauchen urls, username und credential.",
+  "iceServers": [
+    { "urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }
+  ]
+}
