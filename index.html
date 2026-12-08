@@ -331,7 +331,9 @@ function rand(n) {
 function normalizeCode(s) {
   s = (s || '').trim();
   const h = s.lastIndexOf('#'); if (h >= 0) s = s.slice(h + 1);
-  const at = s.indexOf('@'); if (at >= 0) s = s.slice(0, at);   // "@" + WLAN-Adresse der App abschneiden
+  for (const cut of ['@', '&']) {   // "@" + WLAN-Adresse bzw. "&" + weitere Angaben abschneiden
+    const i = s.indexOf(cut); if (i >= 0) s = s.slice(0, i);
+  }
   s = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (s.length !== 6) return null;
   for (const c of s) if (!ALPHABET.includes(c)) return null;
@@ -342,8 +344,35 @@ function prettyCode(c) { return c.slice(0, 3) + '-' + c.slice(3); }
 
 /** Liest die WLAN-Adresse der App aus dem Link ("#CODE@192.168.0.5:51234"), sonst null. */
 function parseLanHint(hash) {
-  const m = (hash || '').match(/@([0-9.]+:[0-9]+)$/);
+  const m = (hash || '').match(/@([0-9.]+:[0-9]+)(?=&|$)/);
   return m ? m[1] : null;
+}
+
+/**
+ * Weiterleitungs-Server der App aus dem Link (#CODE@ip:port&r=…), damit auch dieses Gerät ihn nutzt.
+ * Steht nur im #-Teil – der wird nie an einen Server geschickt. Format: Base64url von "server\nbenutzer\npasswort".
+ */
+function parseRelay(hash) {
+  const m = (hash || '').match(/&r=([A-Za-z0-9_-]+)/);
+  if (!m) return null;
+  try {
+    const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+    const [server, username, credential] = new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))).split('\n');
+    if (!server || !username || !credential) return null;
+    // Gleiche Regeln wie in der App: "turn:" ergänzen, ohne Angabe UDP und TCP.
+    const urls = [];
+    for (let part of server.split(/[,\s]+/).filter(Boolean)) {
+      part = part.replace(/^[a-z]+:\/\//i, '').replace(/\/$/, '');
+      if (!/^turns?:/i.test(part)) part = 'turn:' + part;
+      if (/\?transport=/i.test(part)) urls.push(part);
+      else if (/^turns:/i.test(part)) urls.push(part + '?transport=tcp');
+      else urls.push(part + '?transport=udp', part + '?transport=tcp');
+    }
+    return { urls, username, credential };
+  } catch {
+    return null;
+  }
 }
 
 /** Kurzer Gerätename für die Empfängerliste der App, z. B. "iPhone · Safari". */
@@ -416,7 +445,7 @@ function fatalError(message) { const e = new Error(message); e.fatal = true; ret
 // ======================================================================
 
 const S = {
-  code: null, lan: parseLanHint(location.hash), sig: null, pc: null, dc: null,
+  code: null, lan: parseLanHint(location.hash), relay: parseRelay(location.hash), sig: null, pc: null, dc: null,
   connected: false, finished: false, timer: null,
   ice: DEFAULT_ICE, stage: 'signal', candLocal: new Set(), candRemote: new Set(),
   queue: Promise.resolve(),
@@ -580,6 +609,7 @@ async function connect(code) {
     else fail('Keine Verbindung möglich. Stimmt der Code und ist die Freigabe noch offen?');
   }, TOTAL_TIMEOUT_MS);
   S.ice = await iceReady;
+  if (S.relay) S.ice = S.ice.concat([S.relay]);   // Weiterleitungs-Server der App mitbenutzen
 
   if (SERVED_BY_APP) {
     try {
