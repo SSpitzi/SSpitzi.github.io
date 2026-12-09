@@ -121,7 +121,7 @@
   .name { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text2); }
 
   /* ======================================================================
-     Wunsch des Empfängers (Dateianfrage): Nachricht, nur Fotos/Videos, Höchstgröße
+     Nachricht des Empfängers (Dateianfrage), optional mit Höchstgröße
      ====================================================================== */
   .wish {
     width: 100%; text-align: left; background: var(--accent-soft); border-radius: 10px; padding: 10px 12px;
@@ -181,7 +181,7 @@
        =================================================================== -->
   <section class="card view" id="v-pick" hidden>
     <div class="wish" id="wish" hidden>
-      <div class="caption">WUNSCH DES EMPFÄNGERS</div>
+      <div class="caption">NACHRICHT VOM EMPFÄNGER</div>
       <div class="wish-msg" id="wish-msg"></div>
       <div class="small muted" id="wish-rules"></div>
     </div>
@@ -352,15 +352,10 @@ const EN = new Map([
   ['Dateiende ohne Datei', 'End of file without a file'],
   ['Gerät', 'Device'],
   ['Windows-PC', 'Windows PC'],
-  ['WUNSCH DES EMPFÄNGERS', 'REQUEST FROM THE RECIPIENT'],
+  ['NACHRICHT VOM EMPFÄNGER', 'MESSAGE FROM THE RECIPIENT'],
   ['„{0}“', '“{0}”'],
-  ['Nur Fotos und Videos', 'Photos and videos only'],
   ['Höchstens {0}', 'Up to {0}'],
-  ['höchstens {0}', 'up to {0}'],
-  ['Hier sind nur Fotos und Videos erwünscht.', 'Only photos and videos are wanted here.'],
   ['Zu groß: {0} – erlaubt sind höchstens {1}.', 'Too large: {0} – the limit is {1}.'],
-  ['{0} weggelassen (keine Fotos oder Videos).', '{0} left out (not photos or videos).'],
-  ['Die App nimmt hier nur Fotos und Videos an.', 'The app only accepts photos and videos here.'],
   ['Zu groß – erlaubt sind höchstens {0}.', 'Too large – the limit is {0}.'],
   ['Zu groß für diese Anfrage.', 'Too large for this request.'],
   ['Die Gegenseite schickt mehr Daten als angekündigt.', 'The other side is sending more data than announced.'],
@@ -399,7 +394,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-13a';
+const PAGE_VERSION = '2026-12-14a';
 
 /** STUN-Server: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
@@ -665,7 +660,7 @@ const S = {
         accepted: false,  // angenommen → nach einem Abbruch ohne Rückfrage fortsetzen
         completed: 0 },   // Anzahl fertiger Dateien = Index der aktuellen Datei
   tx: { files: [], sent: 0, acked: 0, waiter: null, started: false, gen: 0 },
-  wish: { msg: '', media: false, max: 0 },                // Wunsch des Empfängers (Dateianfrage)
+  wish: { msg: '', max: 0 },                              // Nachricht und Höchstgröße des Empfängers (Dateianfrage)
 };
 
 // ======================================================================
@@ -1060,7 +1055,7 @@ async function handle(data) {
         else showPick();
       }
       break;
-    case 'wish': applyWish(m.wish); break;              // Empfänger hat den Wunsch geändert
+    case 'wish': applyWish(m.wish); break;              // Empfänger hat die Nachricht geändert
     case 'manifest':
       if (S.rx.accepted && sameFiles(S.rx.files, m.files)) resumeReceive();
       else showOffer(m);
@@ -1434,42 +1429,21 @@ function showPick() {
   setStatus(T('Verbunden'), true);
 }
 
-/**
- * Dateiendungen, die als Foto oder Video gelten – dieselbe Liste wie in der App (RequestWish.java),
- * damit hier genau das aussortiert wird, was die App ablehnen würde.
- */
-const MEDIA = new Set(('jpg jpeg jpe jfif png gif webp heic heif avif jxl bmp tif tiff dng raw cr2 cr3 crw nef nrw arw '
-  + 'srf sr2 orf rw2 raf pef srw x3f 3fr erf kdc mrw mos iiq rwl mp4 m4v mov qt avi mkv webm 3gp 3g2 mts m2ts wmv '
-  + 'mpg mpeg flv ogv hevc').split(' '));
-
-/** @returns true, wenn die Endung zu einem Foto oder Video gehört */
-function isMedia(path) {
-  const name = String(path).split(/[\/\\]/).pop();
-  const dot = name.lastIndexOf('.');
-  return dot > 0 && MEDIA.has(name.slice(dot + 1).toLowerCase());
-}
-
-/** Übernimmt den Wunsch des Empfängers und zeigt ihn über der Dateiauswahl an. */
+/** Übernimmt Nachricht und Höchstgröße des Empfängers und zeigt sie über der Dateiauswahl an. */
 function applyWish(raw) {
   const w = raw && typeof raw === 'object' ? raw : {};
   const msg = String(w.msg || '').replace(/[\x00-\x1f\u2028\u2029]+/g, ' ').trim().slice(0, 200);
   const max = Math.max(0, Number(w.max) || 0);
-  S.wish = { msg, media: w.media === true, max };
-  const rules = [];
-  if (S.wish.media) rules.push(T('Nur Fotos und Videos'));
-  if (max > 0) rules.push(rules.length ? T('höchstens {0}', fmtBytes(max)) : T('Höchstens {0}', fmtBytes(max)));
-  $('wish').hidden = !msg && !rules.length;
+  S.wish = { msg, max };
+  $('wish').hidden = !msg && !max;
   $('wish-msg').hidden = !msg;
   $('wish-msg').textContent = msg ? T('„{0}“', msg) : '';
-  $('wish-rules').hidden = !rules.length;
-  $('wish-rules').textContent = rules.join(' · ');
-  // Nur Fotos/Videos: Das Handy öffnet dann direkt die Mediathek (Endungen zusätzlich, z. B. für HEIC).
-  $('pick-files').accept = S.wish.media ? 'image/*,video/*,' + [...MEDIA].map(e => '.' + e).join(',') : '';
+  $('wish-rules').hidden = !max;
+  $('wish-rules').textContent = max ? T('Höchstens {0}', fmtBytes(max)) : '';
 }
 
 /** Verständlicher Text, wenn die App das Angebot abgelehnt hat. */
 function rejectReason(why) {
-  if (why === 'type') return T('Die App nimmt hier nur Fotos und Videos an.');
   if (why === 'size') return S.wish.max ? T('Zu groß – erlaubt sind höchstens {0}.', fmtBytes(S.wish.max)) : T('Zu groß für diese Anfrage.');
   return T('Die Gegenseite hat die Übertragung abgelehnt.');
 }
@@ -1517,17 +1491,9 @@ async function walkEntry(entry, prefix, out) {
   }
 }
 
-/** Bietet die gewählten Dateien der Gegenseite an – vorher gegen den Wunsch des Empfängers geprüft. */
+/** Bietet die gewählten Dateien der Gegenseite an – vorher gegen die Höchstgröße des Empfängers geprüft. */
 function offerFiles(list) {
   if (!list.length || S.tx.files.length) return;
-  // Nur Fotos/Videos gewünscht: alles andere weglassen (z. B. Begleitdateien aus einem Foto-Ordner).
-  let dropped = 0;
-  if (S.wish.media) {
-    const keep = list.filter(f => isMedia(f.path));
-    dropped = list.length - keep.length;
-    list = keep;
-    if (!list.length) { pickNote(T('Hier sind nur Fotos und Videos erwünscht.')); return; }
-  }
   const total = list.reduce((a, f) => a + f.file.size, 0);
   if (S.wish.max > 0 && total > S.wish.max) {
     pickNote(T('Zu groß: {0} – erlaubt sind höchstens {1}.', fmtBytes(total), fmtBytes(S.wish.max)));
@@ -1537,8 +1503,7 @@ function offerFiles(list) {
   S.tx.files = list;
   sendManifest();
   show('wait');
-  setWait(filesLabel(list.length) + ' · ' + fmtBytes(total), T('Warte auf Bestätigung …')
-    + (dropped ? ' ' + T('{0} weggelassen (keine Fotos oder Videos).', filesLabel(dropped)) : ''));
+  setWait(filesLabel(list.length) + ' · ' + fmtBytes(total), T('Warte auf Bestätigung …'));
 }
 
 /** Schickt die Liste der gewählten Dateien (auch erneut nach einem Abbruch). */
