@@ -119,6 +119,16 @@
   .switch input:checked { background: var(--accent); }
   .switch input:checked::after { transform: translateX(14px); }
   .name { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text2); }
+
+  /* ======================================================================
+     Wunsch des Empfängers (Dateianfrage): Nachricht, nur Fotos/Videos, Höchstgröße
+     ====================================================================== */
+  .wish {
+    width: 100%; text-align: left; background: var(--accent-soft); border-radius: 10px; padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .wish[hidden], .wish [hidden], #pick-note[hidden] { display: none; }
+  .wish-msg { font-size: 14px; word-break: break-word; }
 </style>
 </head>
 <body>
@@ -170,6 +180,11 @@
        Ansicht: Dateien auswählen (Upload an eine Dateianfrage)
        =================================================================== -->
   <section class="card view" id="v-pick" hidden>
+    <div class="wish" id="wish" hidden>
+      <div class="caption">WUNSCH DES EMPFÄNGERS</div>
+      <div class="wish-msg" id="wish-msg"></div>
+      <div class="small muted" id="wish-rules"></div>
+    </div>
     <div class="drop" id="drop">
       <svg class="icon" viewBox="0 0 24 24"><path d="M12 15V4 M7 9l5-5 5 5 M4 15v4h16v-4"/></svg>
       <h1>Dateien hierher ziehen</h1>
@@ -178,6 +193,7 @@
     </div>
     <input type="file" id="pick-files" multiple hidden>
     <input type="file" id="pick-folder" webkitdirectory multiple hidden>
+    <div class="small err-text" id="pick-note" hidden></div>
     <label class="switch"><input type="checkbox" id="zip-up"><span>Als ZIP senden</span></label>
     <div class="note">Die Dateien gehen direkt und verschlüsselt an das Gerät, das dir den Link geschickt hat.</div>
   </section>
@@ -336,6 +352,19 @@ const EN = new Map([
   ['Dateiende ohne Datei', 'End of file without a file'],
   ['Gerät', 'Device'],
   ['Windows-PC', 'Windows PC'],
+  ['WUNSCH DES EMPFÄNGERS', 'REQUEST FROM THE RECIPIENT'],
+  ['„{0}“', '“{0}”'],
+  ['Nur Fotos und Videos', 'Photos and videos only'],
+  ['Höchstens {0}', 'Up to {0}'],
+  ['höchstens {0}', 'up to {0}'],
+  ['Hier sind nur Fotos und Videos erwünscht.', 'Only photos and videos are wanted here.'],
+  ['Zu groß: {0} – erlaubt sind höchstens {1}.', 'Too large: {0} – the limit is {1}.'],
+  ['{0} weggelassen (keine Fotos oder Videos).', '{0} left out (not photos or videos).'],
+  ['Die App nimmt hier nur Fotos und Videos an.', 'The app only accepts photos and videos here.'],
+  ['Zu groß – erlaubt sind höchstens {0}.', 'Too large – the limit is {0}.'],
+  ['Zu groß für diese Anfrage.', 'Too large for this request.'],
+  ['Die Gegenseite schickt mehr Daten als angekündigt.', 'The other side is sending more data than announced.'],
+  ['Ordner konnte nicht gelesen werden: {0}', 'Couldn\'t read the folder: {0}'],
 ]);
 
 /** Übersetzt einen deutschen Text und setzt die Werte für {0}, {1} … ein. */
@@ -370,7 +399,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-12a';
+const PAGE_VERSION = '2026-12-13a';
 
 /** STUN-Server: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
@@ -583,10 +612,14 @@ function fmtTime(s) {
 
 function filesLabel(n) { return n === 1 ? T('1 Datei') : T('{0} Dateien', n); }
 
-/** Zerlegt einen fremden Pfad in sichere Teile (kein "..", keine ungültigen Zeichen). */
+/**
+ * Zerlegt einen fremden Pfad in sichere Teile (wie in der App): kein "..", keine ungültigen Zeichen,
+ * keine Punkte/Leerzeichen am Ende und keine Windows-Gerätenamen (CON, NUL, COM1 …).
+ */
 function safeParts(path) {
   return path.split(/[\/\\]/).map(p => p.trim()).filter(p => p && p !== '.' && p !== '..')
-    .map(p => p.replace(/[\x00-\x1f<>:"|?*]/g, '_'));
+    .map(p => p.replace(/[\x00-\x1f<>:"|?*]/g, '_').replace(/[. ]+$/, '') || '_')
+    .map(p => /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(p) ? '_' + p : p);
 }
 
 /** Zeigt die ersten Dateien einer Liste an. */
@@ -632,6 +665,7 @@ const S = {
         accepted: false,  // angenommen → nach einem Abbruch ohne Rückfrage fortsetzen
         completed: 0 },   // Anzahl fertiger Dateien = Index der aktuellen Datei
   tx: { files: [], sent: 0, acked: 0, waiter: null, started: false, gen: 0 },
+  wish: { msg: '', media: false, max: 0 },                // Wunsch des Empfängers (Dateianfrage)
 };
 
 // ======================================================================
@@ -774,7 +808,7 @@ function setupPeer(onEarlyFail) {
     if (S.pc !== pc) return;
     const data = e.data;
     // Bestätigungen sofort verarbeiten (Flusskontrolle), alles andere der Reihe nach.
-    if (typeof data === 'string' && data.startsWith('{"t":"prog"')) { handle(data); return; }
+    if (typeof data === 'string' && data.startsWith('{"t":"prog"')) { handle(data).catch(() => {}); return; }
     // Nachrichten einer alten (abgebrochenen) Verbindung nicht mehr verarbeiten.
     const gen = S.gen;
     S.queue = S.queue.then(() => gen === S.gen && handle(data)).catch(err => fail(T('Fehler: {0}', err && err.message || err)));
@@ -1020,17 +1054,19 @@ async function handle(data) {
       send({ t: 'peer', name: deviceName(), rid: S.rid });   // Name für die Liste der App, Kennung zum Fortsetzen
       if (m.role === 'send') setWait(null, T('Warte auf die Dateiliste …'));
       else if (m.role === 'receive') {
+        applyWish(m.wish);
         // Nach einem Abbruch dieselben Dateien wieder anbieten – die App setzt dann fort.
         if (S.tx.files.length) sendManifest();
         else showPick();
       }
       break;
+    case 'wish': applyWish(m.wish); break;              // Empfänger hat den Wunsch geändert
     case 'manifest':
       if (S.rx.accepted && sameFiles(S.rx.files, m.files)) resumeReceive();
       else showOffer(m);
       break;
     case 'accept': txStart(m.resume); break;              // bewusst nicht awaiten
-    case 'reject': finish(false, T('Die Gegenseite hat die Übertragung abgelehnt.')); break;
+    case 'reject': finish(false, rejectReason(m.why)); break;
     case 'prog':
       S.tx.acked = Math.max(S.tx.acked, m.bytes || 0);
       if (S.tx.started) S.prog.done = Math.max(S.prog.done, S.tx.acked);
@@ -1176,6 +1212,8 @@ async function rxOpen(m) {
 async function rxChunk(bytes) {
   const rx = S.rx;
   if (!rx.cur) throw new Error(T('Daten ohne Datei'));
+  // Nie mehr annehmen als angekündigt (zugestimmt wurde nur dieser Größe).
+  if (rx.cur.bytes + bytes.length > rx.cur.size) throw new Error(T('Die Gegenseite schickt mehr Daten als angekündigt.'));
   rx.cur.hash.update(bytes);
   if (rx.mode === 'zipfile') {
     await rx.zw.write(bytes); rx.zipPos += bytes.length; rx.cur.crc = crc32(bytes, rx.cur.crc);
@@ -1191,7 +1229,7 @@ async function rxChunk(bytes) {
 async function rxClose(m) {
   const rx = S.rx, cur = rx.cur;
   if (!cur) throw new Error(T('Dateiende ohne Datei'));
-  const ok = cur.hash.hex() === String(m.sha256).toLowerCase();
+  const ok = cur.bytes === cur.size && cur.hash.hex() === String(m.sha256).toLowerCase();
   if (rx.mode === 'zipfile') {
     if (ok) {
       // Prüfsumme und Größe in den Kopf eintragen, dann am Ende weiterschreiben.
@@ -1225,6 +1263,7 @@ async function rxClose(m) {
 /** Alle Dateien sind da: Ergebnis an den Sender melden. */
 async function rxDone() {
   const rx = S.rx;
+  if (rx.completed !== rx.files.length) rx.bad = true;   // nicht jede angekündigte Datei kam an
   // Zuerst dem Absender bestätigen, dann erst speichern (siehe rxClose).
   send({ t: 'prog', bytes: rx.received });
   send({ t: 'ack', ok: !rx.bad });
@@ -1395,10 +1434,54 @@ function showPick() {
   setStatus(T('Verbunden'), true);
 }
 
+/**
+ * Dateiendungen, die als Foto oder Video gelten – dieselbe Liste wie in der App (RequestWish.java),
+ * damit hier genau das aussortiert wird, was die App ablehnen würde.
+ */
+const MEDIA = new Set(('jpg jpeg jpe jfif png gif webp heic heif avif jxl bmp tif tiff dng raw cr2 cr3 crw nef nrw arw '
+  + 'srf sr2 orf rw2 raf pef srw x3f 3fr erf kdc mrw mos iiq rwl mp4 m4v mov qt avi mkv webm 3gp 3g2 mts m2ts wmv '
+  + 'mpg mpeg flv ogv hevc').split(' '));
+
+/** @returns true, wenn die Endung zu einem Foto oder Video gehört */
+function isMedia(path) {
+  const name = String(path).split(/[\/\\]/).pop();
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && MEDIA.has(name.slice(dot + 1).toLowerCase());
+}
+
+/** Übernimmt den Wunsch des Empfängers und zeigt ihn über der Dateiauswahl an. */
+function applyWish(raw) {
+  const w = raw && typeof raw === 'object' ? raw : {};
+  const msg = String(w.msg || '').replace(/[\x00-\x1f\u2028\u2029]+/g, ' ').trim().slice(0, 200);
+  const max = Math.max(0, Number(w.max) || 0);
+  S.wish = { msg, media: w.media === true, max };
+  const rules = [];
+  if (S.wish.media) rules.push(T('Nur Fotos und Videos'));
+  if (max > 0) rules.push(rules.length ? T('höchstens {0}', fmtBytes(max)) : T('Höchstens {0}', fmtBytes(max)));
+  $('wish').hidden = !msg && !rules.length;
+  $('wish-msg').hidden = !msg;
+  $('wish-msg').textContent = msg ? T('„{0}“', msg) : '';
+  $('wish-rules').hidden = !rules.length;
+  $('wish-rules').textContent = rules.join(' · ');
+  // Nur Fotos/Videos: Das Handy öffnet dann direkt die Mediathek (Endungen zusätzlich, z. B. für HEIC).
+  $('pick-files').accept = S.wish.media ? 'image/*,video/*,' + [...MEDIA].map(e => '.' + e).join(',') : '';
+}
+
+/** Verständlicher Text, wenn die App das Angebot abgelehnt hat. */
+function rejectReason(why) {
+  if (why === 'type') return T('Die App nimmt hier nur Fotos und Videos an.');
+  if (why === 'size') return S.wish.max ? T('Zu groß – erlaubt sind höchstens {0}.', fmtBytes(S.wish.max)) : T('Zu groß für diese Anfrage.');
+  return T('Die Gegenseite hat die Übertragung abgelehnt.');
+}
+
+/** Zeigt einen Hinweis unter der Dateiauswahl (leer = ausblenden). */
+function pickNote(text) { $('pick-note').textContent = text || ''; $('pick-note').hidden = !text; }
+
 $('drop').onclick = e => { if (e.target.id !== 'btn-folder') $('pick-files').click(); };
 $('btn-folder').onclick = e => { e.stopPropagation(); $('pick-folder').click(); };
-$('pick-files').onchange = e => offerFiles([...e.target.files].map(f => ({ file: f, path: f.name })));
-$('pick-folder').onchange = e => offerFiles([...e.target.files].map(f => ({ file: f, path: f.webkitRelativePath || f.name })));
+// Nach dem Auslesen zurücksetzen, damit dieselbe Datei nach einem Hinweis erneut gewählt werden kann.
+$('pick-files').onchange = e => { const l = [...e.target.files]; e.target.value = ''; offerFiles(l.map(f => ({ file: f, path: f.name }))); };
+$('pick-folder').onchange = e => { const l = [...e.target.files]; e.target.value = ''; offerFiles(l.map(f => ({ file: f, path: f.webkitRelativePath || f.name }))); };
 
 const drop = $('drop');
 drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
@@ -1409,8 +1492,13 @@ drop.ondrop = async e => {
   const entries = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
   const plain = [...e.dataTransfer.files];
   const out = [];
-  if (entries.length) { for (const en of entries) await walkEntry(en, '', out); }
-  else plain.forEach(f => out.push({ file: f, path: f.name }));
+  try {
+    if (entries.length) { for (const en of entries) await walkEntry(en, '', out); }
+    else plain.forEach(f => out.push({ file: f, path: f.name }));
+  } catch (err) {
+    pickNote(T('Ordner konnte nicht gelesen werden: {0}', err && err.message || err));
+    return;
+  }
   offerFiles(out);
 };
 
@@ -1429,14 +1517,28 @@ async function walkEntry(entry, prefix, out) {
   }
 }
 
-/** Bietet die gewählten Dateien der Gegenseite an. */
+/** Bietet die gewählten Dateien der Gegenseite an – vorher gegen den Wunsch des Empfängers geprüft. */
 function offerFiles(list) {
   if (!list.length || S.tx.files.length) return;
+  // Nur Fotos/Videos gewünscht: alles andere weglassen (z. B. Begleitdateien aus einem Foto-Ordner).
+  let dropped = 0;
+  if (S.wish.media) {
+    const keep = list.filter(f => isMedia(f.path));
+    dropped = list.length - keep.length;
+    list = keep;
+    if (!list.length) { pickNote(T('Hier sind nur Fotos und Videos erwünscht.')); return; }
+  }
+  const total = list.reduce((a, f) => a + f.file.size, 0);
+  if (S.wish.max > 0 && total > S.wish.max) {
+    pickNote(T('Zu groß: {0} – erlaubt sind höchstens {1}.', fmtBytes(total), fmtBytes(S.wish.max)));
+    return;
+  }
+  pickNote('');
   S.tx.files = list;
   sendManifest();
   show('wait');
-  setWait(filesLabel(list.length) + ' · ' + fmtBytes(S.tx.files.reduce((a, f) => a + f.file.size, 0)),
-    T('Warte auf Bestätigung …'));
+  setWait(filesLabel(list.length) + ' · ' + fmtBytes(total), T('Warte auf Bestätigung …')
+    + (dropped ? ' ' + T('{0} weggelassen (keine Fotos oder Videos).', filesLabel(dropped)) : ''));
 }
 
 /** Schickt die Liste der gewählten Dateien (auch erneut nach einem Abbruch). */
