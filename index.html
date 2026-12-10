@@ -83,7 +83,7 @@
   input[type=text]:focus { outline: none; border-color: var(--accent); }
 
   /* ======================================================================
-     Drop-Zone und Dateiliste
+     Drop-Zone und Dateilisten
      ====================================================================== */
   .drop {
     width: 100%; min-height: 220px; border: 1.5px dashed var(--border); border-radius: 12px;
@@ -92,7 +92,6 @@
   }
   .drop:hover { border-color: var(--text2); }
   .drop.over { border-color: var(--accent); background: var(--accent-soft); }
-  .files { width: 100%; display: flex; flex-direction: column; gap: 3px; }
   /* Schon Dateien gewählt: Drop-Zone wird zur schmalen Zeile „Weitere Dateien hinzufügen“. */
   .drop.compact { min-height: 0; flex-direction: row; flex-wrap: wrap; padding: 12px; gap: 2px 12px; }
   .drop.compact svg, .drop.compact #drop-hint { display: none; }
@@ -109,10 +108,21 @@
     background: none; border: none; color: var(--danger); padding: 2px 8px; font-size: 15px; line-height: 1;
   }
   .pick-item button:hover { background: var(--hover); }
+  /* Angebot: einzelne Dateien abwählen (durchgestrichen, ↺ holt sie zurück) */
+  .pick-item.skip .pname, .pick-item.skip .psize { text-decoration: line-through; opacity: .45; }
+  .pick-item.skip button { color: var(--text2); }
+  .offer-list { width: 100%; display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
+  /* Fortschritt/Ergebnis: kleine Liste mit grünem Pfeil bei fertigen Dateien */
+  .status-list { width: 100%; display: flex; flex-direction: column; gap: 1px; max-height: 180px; overflow-y: auto; }
+  .status-list[hidden] { display: none; }
+  .status-item { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text2); text-align: left; padding: 1px 2px; }
+  .status-item span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .status-item.done span { color: var(--text); }
+  svg.mark { width: 13px; height: 13px; flex: none; fill: none; stroke: var(--success); stroke-width: 2.4;
+    stroke-linecap: round; stroke-linejoin: round; }
   .pick-actions { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .pick-sum { width: 100%; text-align: left; font-size: 12px; color: var(--text2); margin-top: -4px; }
   .picked[hidden], .pick-actions[hidden], .pick-sum[hidden] { display: none; }
-  .files div { font-size: 12px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* ======================================================================
      Fortschritt
@@ -186,7 +196,7 @@
     <svg class="icon" viewBox="0 0 24 24"><path d="M12 4v11 M7 10l5 5 5-5 M4 15v4h16v-4"/></svg>
     <h1>Dateien für dich</h1>
     <div class="muted" id="offer-size"></div>
-    <div class="files" id="offer-files"></div>
+    <div class="offer-list" id="offer-files"></div>
     <label class="switch" id="zip-wrap" hidden><input type="checkbox" id="zip"><span>Als ZIP speichern</span></label>
     <div class="row" style="justify-content:center;margin-top:6px">
       <button class="ghost" id="btn-reject">Ablehnen</button>
@@ -234,6 +244,7 @@
     <div class="bar"><div id="prog-bar"></div></div>
     <div class="stats"><span id="prog-speed">– MB/s</span><span id="prog-eta">Restzeit wird berechnet …</span></div>
     <div class="small muted" id="prog-detail"></div>
+    <div class="status-list" id="prog-files" hidden></div>
     <div class="row" style="justify-content:center;margin-top:6px">
       <button class="ghost" id="btn-pause">Pause</button>
       <button class="ghost" id="btn-cancel">Abbrechen</button>
@@ -249,6 +260,7 @@
     <h1 id="done-title">Fertig</h1>
     <div class="muted" id="done-text"></div>
     <div class="detail" id="done-detail"></div>
+    <div class="status-list" id="done-files" hidden></div>
     <button class="accent" id="btn-save" hidden>Speichern</button>
     <button class="link" id="btn-save-other" hidden>Einzeln speichern</button>
     <button class="ghost" id="btn-retry" hidden>Erneut versuchen</button>
@@ -300,6 +312,11 @@ const EN = new Map([
   ['Senden', 'Send'],
   ['Weitere Dateien hinzufügen', 'Add more files'],
   ['Entfernen', 'Remove'],
+  ['Wieder aufnehmen', 'Add back'],
+  ['{0} von {1} Dateien · {2}', '{0} of {1} files · {2}'],
+  ['Schon heruntergeladen', 'Already downloaded'],
+  ['Heruntergeladen', 'Downloaded'],
+  ['Gesendet', 'Sent'],
   ['Du wählst gleich, wo das ZIP gespeichert wird.', 'You\'ll choose where to save the ZIP next.'],
   ['Die Dateien werden nach der Übertragung einzeln gespeichert.', 'The files are saved one by one after the transfer.'],
   ['Alle Dateien wurden als ZIP gespeichert.', 'All files were saved as a ZIP.'],
@@ -425,7 +442,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-14c';
+const PAGE_VERSION = '2026-12-14d';
 
 /** STUN-Server von Google und Cloudflare: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
@@ -616,6 +633,17 @@ function deviceName() {
   return device + ' · ' + browser;
 }
 
+/** Kennung dieses Browsers (bleibt über Tabs und Neuladen gleich) – so zeigt die App ein Gerät nur einmal an. */
+function deviceId() {
+  try {
+    let id = localStorage.getItem('dt-dev');
+    if (!id) { id = rand(16); localStorage.setItem('dt-dev', id); }
+    return id;
+  } catch {
+    return S.rid;
+  }
+}
+
 /** Browsername im Format der offiziellen PeerJS-Bibliothek ("chrome", "firefox", "safari"). */
 function peerjsBrowser() {
   const ua = navigator.userAgent;
@@ -657,21 +685,6 @@ function safeParts(path) {
     .map(p => /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(p) ? '_' + p : p);
 }
 
-/** Zeigt die ersten Dateien einer Liste an. */
-function renderFileList(el, files) {
-  el.textContent = '';
-  files.slice(0, 5).forEach(f => {
-    const d = document.createElement('div');
-    d.textContent = f.path + '  ·  ' + fmtBytes(f.size);
-    el.appendChild(d);
-  });
-  if (files.length > 5) {
-    const d = document.createElement('div');
-    d.textContent = T('… und {0} weitere', files.length - 5);
-    el.appendChild(d);
-  }
-}
-
 /** Fehler, bei dem kein weiterer Verbindungsweg versucht werden soll. */
 function fatalError(message) { const e = new Error(message); e.fatal = true; return e; }
 
@@ -700,9 +713,14 @@ const S = {
         zw: null,         // ZIP direkt auf die Festplatte (Chrome/Edge): Schreiber, Position, Einträge
         zipPos: 0, zipEntries: [],
         accepted: false,  // angenommen → nach einem Abbruch ohne Rückfrage fortsetzen
+        ok: new Set(),    // fertig und geprüft angekommene Dateien (Index) – für den grünen Pfeil
         completed: 0 },   // Anzahl fertiger Dateien = Index der aktuellen Datei
-  tx: { files: [], sent: 0, acked: 0, waiter: null, started: false, gen: 0 },
+  tx: { files: [], sent: 0, acked: 0, waiter: null, started: false, gen: 0, ok: new Set() },
   pick: [],                                                 // gewählt, aber noch nicht gesendet ({file, path})
+  offer: null,                                              // aktuelles Angebot des Absenders {rev, files, zip}
+  skip: new Set(),                                          // abgewählte Dateien im Angebot ("pfad|größe")
+  seen: new Set(),                                          // schon angezeigte Dateien (nur neue werden vorbelegt)
+  got: null,                                                // in diesem Tab schon heruntergeladen ("pfad|größe")
   wish: { msg: '', max: 0 },                              // Nachricht und Höchstgröße des Empfängers (Dateianfrage)
 };
 
@@ -1089,10 +1107,19 @@ function sameFiles(a, b) {
 }
 
 /** Empfänger: Dieselbe Übertragung wie vor dem Abbruch → ohne Rückfrage dort weitermachen. */
-function resumeReceive() {
+function resumeReceive(m) {
   const rx = S.rx;
   rx.lastAck = rx.received;
-  send({ t: 'accept', resume: { i: rx.completed, off: rx.cur ? rx.cur.bytes : 0 } });
+  rx.acceptGen = S.gen;
+  send(Object.assign({ t: 'accept', resume: { i: rx.completed, off: rx.cur ? rx.cur.bytes : 0 } }, acceptExtras(m.rev, rx.pick)));
+}
+
+/** Zusatzangaben für "accept": welche Fassung der Liste ("rev") und welche Dateien daraus ("pick"). */
+function acceptExtras(rev, pick) {
+  const extra = {};
+  if (Number.isInteger(rev)) extra.rev = rev;
+  if (pick) extra.pick = pick;
+  return extra;
 }
 
 // ======================================================================
@@ -1110,7 +1137,7 @@ async function handle(data) {
       break;
     case 'ok': storeToken(m.token); break;               // angenommen – gleich folgt "hello"
     case 'hello':
-      send({ t: 'peer', name: deviceName(), rid: S.rid });   // Name für die Liste der App, Kennung zum Fortsetzen
+      send({ t: 'peer', name: deviceName(), rid: S.rid, dev: deviceId() });   // Name, Kennung zum Fortsetzen, Gerät
       if (m.role === 'send') setWait(null, T('Warte auf die Dateiliste …'));
       else if (m.role === 'receive') {
         applyWish(m.wish);
@@ -1121,7 +1148,9 @@ async function handle(data) {
       break;
     case 'wish': applyWish(m.wish); break;              // Empfänger hat die Nachricht geändert
     case 'manifest':
-      if (S.rx.accepted && sameFiles(S.rx.files, m.files)) resumeReceive();
+      // Spät geänderte Liste derselben Verbindung: angenommen ist angenommen (der Absender schickt das Angenommene).
+      if (S.rx.accepted && S.rx.acceptGen === S.gen) break;
+      if (S.rx.accepted && sameFiles(S.rx.offerFiles, m.files)) resumeReceive(m);
       else showOffer(m);
       break;
     case 'accept': txStart(m.resume); break;              // bewusst nicht awaiten
@@ -1156,28 +1185,123 @@ function showOffer(m) {
     Object.assign(S.rx, { cur: null, received: 0, lastAck: 0, bad: false, saved: [], zip: false, zipUrl: null,
       zw: null, zipPos: 0, zipEntries: [], accepted: false, completed: 0 });
   }
-  S.rx.files = m.files.map(f => ({ path: String(f.path), size: Number(f.size) }));
-  S.rx.total = S.rx.files.reduce((a, f) => a + f.size, 0);
-  $('offer-size').textContent = filesLabel(S.rx.files.length) + ' · ' + fmtBytes(S.rx.total);
-  renderFileList($('offer-files'), S.rx.files);
-  // „Als ZIP speichern“: nur bei mehreren Dateien; der Vorschlag des Absenders ist vorausgewählt.
-  const zipPossible = S.rx.files.length > 1 && zipFits(S.rx.files);
-  $('zip-wrap').hidden = !zipPossible;
-  $('zip').checked = zipPossible && !!m.zip;
-  updateOfferNote();
+  const first = !S.offer;
+  const files = m.files.map(f => ({ path: String(f.path), size: Number(f.size) }));
+  // Einzelne Dateien abwählen geht nur mit einer App, die "pick" versteht (erkennbar an "rev").
+  S.offer = { rev: Number.isInteger(m.rev) ? m.rev : null, files, zip: !!m.zip };
+  // Neu in der Liste und in diesem Tab schon heruntergeladen: zunächst abgewählt (mit grünem Pfeil).
+  const got = gotFiles();
+  for (const f of files) {
+    const k = fileKey(f);
+    if (!S.seen.has(k) && got.has(k) && S.offer.rev !== null) S.skip.add(k);
+    S.seen.add(k);
+  }
+  if (first) $('zip').checked = !!m.zip;
+  renderOffer();
   show('offer');
+}
+
+/** Schlüssel einer Datei für Auswahl und „schon heruntergeladen“. */
+function fileKey(f) { return f.path + '|' + f.size; }
+
+/** In diesem Tab schon heruntergeladene Dateien (überlebt das Neuladen der Seite). */
+function gotFiles() {
+  if (!S.got) {
+    try { S.got = new Set(JSON.parse(sessionStorage.getItem('dt-got-' + S.code) || '[]')); } catch { S.got = new Set(); }
+  }
+  return S.got;
+}
+
+/** Merkt sich eine fertig heruntergeladene Datei. */
+function markGot(f) {
+  const got = gotFiles();
+  got.add(fileKey(f));
+  try { sessionStorage.setItem('dt-got-' + S.code, JSON.stringify([...got].slice(-2000))); } catch {}
+}
+
+/** @returns Indizes der ausgewählten Dateien im aktuellen Angebot */
+function offerPick() {
+  return S.offer.files.map((f, i) => S.skip.has(fileKey(f)) ? -1 : i).filter(i => i >= 0);
+}
+
+/** Kleiner grüner Pfeil (heruntergeladen) bzw. Haken (gesendet). */
+function markIcon(title, sent) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'mark');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', sent ? 'M5 12.5l4.5 4.5L19 7.5' : 'M12 4v14 M6 12l6 6 6-6');
+  const t = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+  t.textContent = title;
+  svg.append(t, path);
+  return svg;
+}
+
+/** Zeigt das Angebot: jede Datei mit ✕ zum Abwählen (↺ holt sie zurück), Größe und Speicherhinweis. */
+function renderOffer() {
+  const { files, rev } = S.offer;
+  const canPick = rev !== null && files.length > 1;
+  const got = gotFiles();
+  const list = $('offer-files');
+  list.textContent = '';
+  files.slice(0, 300).forEach(f => {
+    const k = fileKey(f), skip = canPick && S.skip.has(k);
+    const row = document.createElement('div');
+    row.className = 'pick-item' + (skip ? ' skip' : '');
+    const name = document.createElement('span');
+    name.className = 'pname';
+    name.textContent = f.path;
+    const size = document.createElement('span');
+    size.className = 'psize';
+    size.textContent = fmtBytes(f.size);
+    row.append(name);
+    if (got.has(k)) row.append(markIcon(T('Schon heruntergeladen')));
+    row.append(size);
+    if (canPick) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = skip ? '↺' : '✕';
+      btn.title = skip ? T('Wieder aufnehmen') : T('Entfernen');
+      btn.onclick = () => { if (skip) S.skip.delete(k); else S.skip.add(k); renderOffer(); };
+      row.append(btn);
+    }
+    list.appendChild(row);
+  });
+  if (files.length > 300) {
+    const more = document.createElement('div');
+    more.className = 'small muted';
+    more.textContent = T('… und {0} weitere', files.length - 300);
+    list.appendChild(more);
+  }
+  const chosen = selectedOffer();
+  const bytes = chosen.reduce((a, f) => a + f.size, 0);
+  $('offer-size').textContent = chosen.length === files.length ? filesLabel(files.length) + ' · ' + fmtBytes(bytes)
+    : T('{0} von {1} Dateien · {2}', chosen.length, files.length, fmtBytes(bytes));
+  // „Als ZIP speichern“: nur bei mehreren Dateien; der Vorschlag des Absenders ist vorausgewählt.
+  $('zip-wrap').hidden = !(chosen.length > 1 && zipFits(chosen));
+  $('btn-accept').disabled = !chosen.length;
+  updateOfferNote();
+}
+
+/** @returns die ausgewählten Dateien des Angebots */
+function selectedOffer() {
+  if (!S.offer) return [];
+  if (S.offer.rev === null || S.offer.files.length < 2) return S.offer.files;
+  return offerPick().map(i => S.offer.files[i]);
 }
 
 /** Hinweis unter dem Angebot: wie und wo gespeichert wird. */
 function updateOfferNote() {
-  const many = S.rx.files.length > 1, zip = many && $('zip').checked;
+  const chosen = selectedOffer();
+  const total = chosen.reduce((a, f) => a + f.size, 0);
+  const many = chosen.length > 1, zip = many && $('zip').checked;
   const streams = zip ? !!window.showSaveFilePicker
     : many ? !!window.showDirectoryPicker : !!window.showSaveFilePicker;
   $('offer-note').textContent = streams
     ? (zip ? T('Du wählst gleich, wo das ZIP gespeichert wird.')
         : many ? T('Du wählst gleich einen Ordner – die Dateien werden direkt dorthin gespeichert.')
         : T('Die Datei wird direkt auf deine Festplatte geschrieben.'))
-    : S.rx.total > MEMORY_WARN
+    : total > MEMORY_WARN
       ? T('Hinweis: Dieser Browser speichert erst am Ende. Für sehr große Dateien Chrome oder Edge am Computer verwenden.')
       : zip ? T('Die Dateien werden nach der Übertragung als ein ZIP gespeichert.')
       : many ? T('Die Dateien werden nach der Übertragung einzeln gespeichert.')
@@ -1186,7 +1310,17 @@ function updateOfferNote() {
 $('zip').onchange = () => updateOfferNote();
 
 $('btn-accept').onclick = async () => {
-  const rx = S.rx;
+  const rx = S.rx, offer = S.offer;
+  if (!offer) return;
+  // Nur die ausgewählten Dateien (Stand beim Klick – eine spätere Änderung des Absenders zählt nicht mehr).
+  const all = offer.rev === null || offer.files.length < 2;
+  const pick = all ? null : offerPick();
+  if (pick && !pick.length) return;
+  rx.offerFiles = offer.files;
+  rx.pick = pick && pick.length < offer.files.length ? pick : null;
+  rx.files = rx.pick ? rx.pick.map(i => offer.files[i]) : offer.files;
+  rx.total = rx.files.reduce((a, f) => a + f.size, 0);
+  rx.ok = new Set();
   // Speicherort wählen lassen, falls der Browser direktes Schreiben kann.
   rx.zip = rx.files.length > 1 && $('zip').checked;
   try {
@@ -1213,8 +1347,8 @@ $('btn-accept').onclick = async () => {
   }
   $('btn-accept').disabled = true; $('btn-reject').disabled = true;
   startProgress(false, rx.total, rx.files.length);
-  rx.accepted = true; rx.completed = 0;
-  send({ t: 'accept' });
+  rx.accepted = true; rx.completed = 0; rx.acceptGen = S.gen;
+  send(Object.assign({ t: 'accept' }, acceptExtras(offer.rev, rx.pick)));
 };
 $('btn-reject').onclick = () => { send({ t: 'reject' }); finish(false, T('Übertragung abgelehnt.')); };
 
@@ -1315,6 +1449,7 @@ async function rxClose(m) {
     cur.chunks = [];
   }
   if (!ok) rx.bad = true;
+  else { rx.ok.add(cur.index); markGot(cur); }
   rx.cur = null;
   rx.completed++;
 }
@@ -1678,6 +1813,7 @@ async function txStart(resume) {
     if (off >= 0 && off <= size) { startI = resume.i; startOff = off; }
   }
   const base = tx.files.slice(0, startI).reduce((a, f) => a + f.file.size, 0) + startOff;
+  for (let i = 0; i < startI; i++) tx.ok.add(i);   // hat der Empfänger schon
   if (!S.prog.interval) startProgress(true, total, tx.files.length);
   tx.sent = base; tx.acked = base; S.prog.done = base;
 
@@ -1710,6 +1846,7 @@ async function txStart(resume) {
       }
       if (!alive()) return;
       send({ t: 'eof', i, sha256: hash.hex() });
+      tx.ok.add(i);
     }
     if (alive()) send({ t: 'done' });
   } catch (e) {
@@ -1723,7 +1860,7 @@ async function txStart(resume) {
 
 function startProgress(sending, total, count) {
   const p = S.prog;
-  Object.assign(p, { total, count, done: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: performance.now() });
+  Object.assign(p, { sending, total, count, done: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: performance.now() });
   $('prog-head').textContent = T(sending ? 'WIRD GESENDET' : 'WIRD EMPFANGEN');
   show('progress');
   clearInterval(p.interval);
@@ -1758,6 +1895,33 @@ function renderProgress() {
   $('prog-name').textContent = p.name || '\u00a0';
   const bytes = T('{0} von {1}', fmtBytes(p.done), fmtBytes(p.total));
   $('prog-detail').textContent = p.count > 1 ? T('Datei {0} von {1}', p.index + 1, p.count) + ' · ' + bytes : bytes;
+  renderStatus($('prog-files'));
+}
+
+/**
+ * Kleine Dateiliste unter dem Fortschritt bzw. im Ergebnis: Fertiges bekommt einen grünen Pfeil
+ * (empfangen) bzw. Haken (gesendet). Bei nur einer Datei steht der Name schon oben.
+ */
+function renderStatus(el) {
+  const sending = !!S.prog.sending;
+  const files = sending ? S.tx.files : S.rx.files;
+  const ok = sending ? S.tx.ok : S.rx.ok;
+  el.hidden = files.length < 2;
+  if (el.hidden) return;
+  // Nur neu aufbauen, wenn sich etwas geändert hat (läuft alle 200 ms).
+  const key = files.length + ':' + ok.size;
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  el.textContent = '';
+  files.slice(0, 300).forEach((f, i) => {
+    const row = document.createElement('div');
+    row.className = 'status-item' + (ok.has(i) ? ' done' : '');
+    const name = document.createElement('span');
+    name.textContent = f.path;
+    row.append(name);
+    if (ok.has(i)) row.append(markIcon(sending ? T('Gesendet') : T('Heruntergeladen'), sending));
+    el.appendChild(row);
+  });
 }
 
 $('btn-cancel').onclick = () => fail(T('Übertragung abgebrochen.'));
@@ -1789,6 +1953,9 @@ function finish(ok, message, detail) {
   $('done-title').textContent = ok ? T('Fertig') : T('Nicht abgeschlossen');
   $('done-text').textContent = message;
   $('done-detail').textContent = detail ? T('Details: {0}', detail) : '';
+  // Was ist angekommen bzw. rausgegangen? (nur nach einer begonnenen Übertragung)
+  if (S.prog.count > 1 && (S.rx.accepted || S.tx.started || S.tx.ok.size)) renderStatus($('done-files'));
+  else $('done-files').hidden = true;
   // "Erneut versuchen" nur, wenn noch gar keine Daten geflossen sind.
   $('btn-retry').hidden = ok || !S.code || S.tx.started || S.rx.received > 0;
   // Über den Server ging es nicht, aber der Link kennt die WLAN-Adresse der App: Wechsel anbieten.
