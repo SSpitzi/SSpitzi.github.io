@@ -43,6 +43,7 @@
   }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text2); }
   .dot.on { background: var(--success); }
+  #route { white-space: nowrap; margin-left: -3px; }   /* „Verbunden · im WLAN“ */
 
   /* ======================================================================
      Karten, Text und Icons
@@ -164,7 +165,7 @@
 <div class="app">
   <header>
     <span class="brand">DataTransfer</span>
-    <span class="pill"><span class="dot" id="dot"></span><span id="status">Nicht verbunden</span></span>
+    <span class="pill"><span class="dot" id="dot"></span><span id="status">Nicht verbunden</span><span id="route" hidden></span></span>
   </header>
 
   <!-- ===================================================================
@@ -324,6 +325,9 @@ const EN = new Map([
   ['Im selben WLAN? Direkt verbinden', 'Same Wi-Fi? Connect directly'],
   ['Ende-zu-Ende-verschlüsselt (WebRTC/DTLS) · direkt von Gerät zu Gerät · keine Cloud', 'End-to-end encrypted (WebRTC/DTLS) · device to device · no cloud'],
   ['Verbunden', 'Connected'],
+  ['im WLAN', 'on Wi-Fi'],
+  ['übers Internet', 'via internet'],
+  ['über Server', 'via relay'],
   ['Verbinde neu …', 'Reconnecting …'],
   ['Verbinde mit {0} …', 'Connecting to {0} …'],
   ['Verbinde direkt im WLAN …', 'Connecting directly on Wi-Fi …'],
@@ -442,7 +446,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-14d';
+const PAGE_VERSION = '2026-12-14e';
 
 /** STUN-Server von Google und Cloudflare: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
@@ -552,7 +556,11 @@ function show(view) {
 }
 
 /** Setzt die Statusanzeige oben rechts. */
-function setStatus(text, on) { $('status').textContent = text; $('dot').classList.toggle('on', !!on); }
+function setStatus(text, on) {
+  $('status').textContent = text;
+  $('dot').classList.toggle('on', !!on);
+  if (!on) $('route').hidden = true;   // ohne Verbindung auch kein Weg
+}
 
 /** Setzt den Text in der Warte-Ansicht. */
 function setWait(title, text) {
@@ -721,7 +729,7 @@ const S = {
   skip: new Set(),                                          // abgewählte Dateien im Angebot ("pfad|größe")
   seen: new Set(),                                          // schon angezeigte Dateien (nur neue werden vorbelegt)
   got: null,                                                // in diesem Tab schon heruntergeladen ("pfad|größe")
-  wish: { msg: '', max: 0 },                              // Nachricht und Höchstgröße des Empfängers (Dateianfrage)
+  wish: { msg: '', max: 0, zip: null },                   // Nachricht, Höchstgröße und ZIP-Wunsch des Empfängers (Dateianfrage)
 };
 
 // ======================================================================
@@ -842,6 +850,7 @@ function setupPeer(onEarlyFail) {
       S.connected = true; clearTimeout(S.timer);
       Object.assign(S.pause, { here: false, there: false });
       setStatus(T('Verbunden'), true);
+      watchRoute(pc);
       if (S.resume.active) {
         // Wieder da – die Gegenseite schickt gleich die Dateiliste, dann geht es an derselben Stelle weiter.
         Object.assign(S.resume, { active: false, since: 0, attempt: 0 });
@@ -873,6 +882,62 @@ function setupPeer(onEarlyFail) {
     S.queue = S.queue.then(() => gen === S.gen && handle(data)).catch(err => fail(T('Fehler: {0}', err && err.message || err)));
   };
   return { pc, dc, opened };
+}
+
+/**
+ * Zeigt oben im Status, auf welchem Weg die Daten laufen (im WLAN, übers Internet oder über einen Server).
+ * Fragt neu ab, solange diese Verbindung besteht – der Weg kann sich ändern.
+ */
+async function watchRoute(pc) {
+  while (S.pc === pc && pc.connectionState !== 'closed') {
+    let kind = null;
+    try { kind = await routeOf(pc); } catch {}
+    if (S.pc !== pc) break;
+    const label = { lan: T('im WLAN'), net: T('übers Internet'), relay: T('über Server') }[kind];
+    if (label) $('route').textContent = '· ' + label;
+    $('route').hidden = !label || !S.connected || !$('dot').classList.contains('on');
+    await new Promise(r => setTimeout(r, label ? 4000 : 1000));
+  }
+}
+
+/** @returns 'lan', 'net' oder 'relay' für das ausgewählte Kandidatenpaar, null solange keins feststeht */
+async function routeOf(pc) {
+  const stats = await pc.getStats();
+  const all = new Map();
+  stats.forEach(r => all.set(r.id, r));
+  let pair = null;
+  stats.forEach(r => { if (r.type === 'transport' && all.has(r.selectedCandidatePairId)) pair = all.get(r.selectedCandidatePairId); });
+  // Firefox/Safari: das Paar trägt selbst die Markierung
+  if (!pair) stats.forEach(r => { if (r.type === 'candidate-pair' && (r.selected || r.nominated && r.state === 'succeeded')) pair = pair || r; });
+  if (!pair) return null;
+  const local = all.get(pair.localCandidateId), remote = all.get(pair.remoteCandidateId);
+  if (!local || !remote) return null;
+  if (local.candidateType === 'relay' || remote.candidateType === 'relay') return 'relay';
+  const ra = String(remote.address || remote.ip || '').toLowerCase(), la = String(local.address || local.ip || '').toLowerCase();
+  if (localAddress(ra)) return 'lan';
+  if (local.candidateType === 'host' && remote.candidateType === 'host') return 'lan';
+  if (ra.includes(':') && la.includes(':') && v6Prefix(ra) && v6Prefix(ra) === v6Prefix(la)) return 'lan';
+  return 'net';
+}
+
+/** @returns true für Adressen, die nur im eigenen Netz gelten (privat, link-lokal, mDNS-Name) */
+function localAddress(a) {
+  if (a.endsWith('.local')) return true;
+  const m = a.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (m) {
+    const x = +m[1], y = +m[2];
+    return x === 10 || x === 127 || x === 192 && y === 168 || x === 172 && y >= 16 && y <= 31 || x === 169 && y === 254;
+  }
+  return a === '::1' || /^fe[89ab][0-9a-f]?:/.test(a) || /^f[cd][0-9a-f]{0,2}:/.test(a);
+}
+
+/** @returns die ersten 64 Bit einer IPv6-Adresse (gleich = gleiches Heimnetz), '' wenn ungültig */
+function v6Prefix(a) {
+  const [head, tail] = a.split('%')[0].split('::');
+  const h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
+  const g = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  if (g.length < 4 || g.slice(0, 4).some(x => !/^[0-9a-f]{1,4}$/.test(x))) return '';
+  return g.slice(0, 4).map(x => parseInt(x, 16).toString(16)).join(':');
 }
 
 /** Schließt die aktuelle WebRTC-Verbindung (z. B. bevor ein anderer Weg versucht wird). */
@@ -1628,12 +1693,17 @@ function showPick() {
   setStatus(T('Verbunden'), true);
 }
 
-/** Übernimmt Nachricht und Höchstgröße des Empfängers und zeigt sie über der Dateiauswahl an. */
+/**
+ * Übernimmt Nachricht und Höchstgröße des Empfängers und zeigt sie über der Dateiauswahl an.
+ * Seinen ZIP-Wunsch übernimmt der Schalter „Als ZIP senden“ als Vorauswahl – auch wenn er ihn später ändert.
+ */
 function applyWish(raw) {
   const w = raw && typeof raw === 'object' ? raw : {};
   const msg = String(w.msg || '').replace(/[\x00-\x1f\u2028\u2029]+/g, ' ').trim().slice(0, 200);
   const max = Math.max(0, Number(w.max) || 0);
-  S.wish = { msg, max };
+  const zip = typeof w.zip === 'boolean' ? w.zip : null;   // ältere App: keine Angabe
+  if (zip !== null && zip !== S.wish.zip) $('zip-up').checked = zip;
+  S.wish = { msg, max, zip };
   $('wish').hidden = !msg && !max;
   $('wish-msg').hidden = !msg;
   $('wish-msg').textContent = msg ? T('„{0}“', msg) : '';
