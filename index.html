@@ -93,6 +93,25 @@
   .drop:hover { border-color: var(--text2); }
   .drop.over { border-color: var(--accent); background: var(--accent-soft); }
   .files { width: 100%; display: flex; flex-direction: column; gap: 3px; }
+  /* Schon Dateien gewählt: Drop-Zone wird zur schmalen Zeile „Weitere Dateien hinzufügen“. */
+  .drop.compact { min-height: 0; flex-direction: row; flex-wrap: wrap; padding: 12px; gap: 2px 12px; }
+  .drop.compact svg, .drop.compact #drop-hint { display: none; }
+  .drop.compact h1 { font-size: 14px; font-weight: 600; color: var(--accent); }
+  /* Gewählte Dateien vor dem Senden – je mit ✕ zum Entfernen */
+  .picked { width: 100%; display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto; }
+  .pick-item {
+    display: flex; align-items: center; gap: 8px; text-align: left; font-size: 13px;
+    background: var(--bg); border-radius: 8px; padding: 5px 4px 5px 10px;
+  }
+  .pick-item .pname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pick-item .psize { color: var(--text2); font-size: 12px; white-space: nowrap; }
+  .pick-item button {
+    background: none; border: none; color: var(--danger); padding: 2px 8px; font-size: 15px; line-height: 1;
+  }
+  .pick-item button:hover { background: var(--hover); }
+  .pick-actions { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .pick-sum { width: 100%; text-align: left; font-size: 12px; color: var(--text2); margin-top: -4px; }
+  .picked[hidden], .pick-actions[hidden], .pick-sum[hidden] { display: none; }
   .files div { font-size: 12px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* ======================================================================
@@ -187,14 +206,21 @@
     </div>
     <div class="drop" id="drop">
       <svg class="icon" viewBox="0 0 24 24"><path d="M12 15V4 M7 9l5-5 5 5 M4 15v4h16v-4"/></svg>
-      <h1>Dateien hierher ziehen</h1>
-      <div class="muted">oder tippen, um Dateien auszuwählen</div>
+      <h1 id="drop-title">Dateien hierher ziehen</h1>
+      <div class="muted" id="drop-hint">oder tippen, um Dateien auszuwählen</div>
       <button class="link" id="btn-folder">Ordner auswählen …</button>
     </div>
     <input type="file" id="pick-files" multiple hidden>
     <input type="file" id="pick-folder" webkitdirectory multiple hidden>
+    <!-- Erst sammeln, dann senden: Liste mit ✕, darunter ZIP-Schalter und „Senden“ -->
+    <div class="picked" id="picked" hidden></div>
+    <div class="pick-sum" id="pick-sum" hidden></div>
     <div class="small err-text" id="pick-note" hidden></div>
-    <label class="switch"><input type="checkbox" id="zip-up"><span>Als ZIP senden</span></label>
+    <div class="pick-actions" id="pick-actions" hidden>
+      <label class="switch" id="zip-up-wrap" hidden><input type="checkbox" id="zip-up"><span>Als ZIP senden</span></label>
+      <span></span>
+      <button class="accent" id="btn-send">Senden</button>
+    </div>
     <div class="note">Die Dateien gehen direkt und verschlüsselt an das Gerät, das dir den Link geschickt hat.</div>
   </section>
 
@@ -271,6 +297,9 @@ const EN = new Map([
   ['Einzeln speichern', 'Save individually'],
   ['Als ZIP speichern', 'Save as ZIP'],
   ['Als ZIP senden', 'Send as ZIP'],
+  ['Senden', 'Send'],
+  ['Weitere Dateien hinzufügen', 'Add more files'],
+  ['Entfernen', 'Remove'],
   ['Du wählst gleich, wo das ZIP gespeichert wird.', 'You\'ll choose where to save the ZIP next.'],
   ['Die Dateien werden nach der Übertragung einzeln gespeichert.', 'The files are saved one by one after the transfer.'],
   ['Alle Dateien wurden als ZIP gespeichert.', 'All files were saved as a ZIP.'],
@@ -396,7 +425,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-14b';
+const PAGE_VERSION = '2026-12-14c';
 
 /** STUN-Server von Google und Cloudflare: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
@@ -673,6 +702,7 @@ const S = {
         accepted: false,  // angenommen → nach einem Abbruch ohne Rückfrage fortsetzen
         completed: 0 },   // Anzahl fertiger Dateien = Index der aktuellen Datei
   tx: { files: [], sent: 0, acked: 0, waiter: null, started: false, gen: 0 },
+  pick: [],                                                 // gewählt, aber noch nicht gesendet ({file, path})
   wish: { msg: '', max: 0 },                              // Nachricht und Höchstgröße des Empfängers (Dateianfrage)
 };
 
@@ -1474,6 +1504,7 @@ function applyWish(raw) {
   $('wish-msg').textContent = msg ? T('„{0}“', msg) : '';
   $('wish-rules').hidden = !max;
   $('wish-rules').textContent = max ? T('Höchstens {0}', fmtBytes(max)) : '';
+  renderPicked();   // neue Höchstgröße: schon Gewähltes erneut prüfen
 }
 
 /** Verständlicher Text, wenn die App das Angebot abgelehnt hat. */
@@ -1489,8 +1520,9 @@ function pickNote(text) { $('pick-note').textContent = text || ''; $('pick-note'
 $('drop').onclick = e => { if (e.target.id !== 'btn-folder') $('pick-files').click(); };
 $('btn-folder').onclick = e => { e.stopPropagation(); $('pick-folder').click(); };
 // Nach dem Auslesen zurücksetzen, damit dieselbe Datei nach einem Hinweis erneut gewählt werden kann.
-$('pick-files').onchange = e => { const l = [...e.target.files]; e.target.value = ''; offerFiles(l.map(f => ({ file: f, path: f.name }))); };
-$('pick-folder').onchange = e => { const l = [...e.target.files]; e.target.value = ''; offerFiles(l.map(f => ({ file: f, path: f.webkitRelativePath || f.name }))); };
+$('pick-files').onchange = e => { const l = [...e.target.files]; e.target.value = ''; addPicked(l.map(f => ({ file: f, path: f.name }))); };
+$('pick-folder').onchange = e => { const l = [...e.target.files]; e.target.value = ''; addPicked(l.map(f => ({ file: f, path: f.webkitRelativePath || f.name }))); };
+$('btn-send').onclick = () => sendPicked();
 
 const drop = $('drop');
 drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
@@ -1508,7 +1540,7 @@ drop.ondrop = async e => {
     pickNote(T('Ordner konnte nicht gelesen werden: {0}', err && err.message || err));
     return;
   }
-  offerFiles(out);
+  addPicked(out);
 };
 
 /** Durchsucht einen hineingezogenen Ordner rekursiv. */
@@ -1526,14 +1558,78 @@ async function walkEntry(entry, prefix, out) {
   }
 }
 
-/** Bietet die gewählten Dateien der Gegenseite an – vorher gegen die Höchstgröße des Empfängers geprüft. */
-function offerFiles(list) {
+/**
+ * Nimmt gewählte Dateien in die Liste auf – gesendet wird erst mit „Senden“. So lässt sich noch etwas
+ * hinzufügen, entfernen oder „Als ZIP senden“ wählen. Doppelt Gewähltes wird übersprungen.
+ */
+function addPicked(list) {
+  if (!list.length || S.tx.files.length) return;
+  const id = f => f.path + '|' + f.file.size + '|' + f.file.lastModified;
+  const known = new Set(S.pick.map(id));
+  for (const f of list) {
+    if (!known.has(id(f))) { known.add(id(f)); S.pick.push(f); }
+  }
+  renderPicked();
+}
+
+/**
+ * Fasst die Auswahl für die Anzeige zusammen: jede Datei einzeln, Dateien aus einem Ordner als ein Eintrag.
+ * @returns {{name: string, folder: boolean, files: Array}[]}
+ */
+function pickedGroups() {
+  const groups = [], folders = new Map();
+  for (const f of S.pick) {
+    const slash = f.path.indexOf('/');
+    if (slash < 0) { groups.push({ name: f.path, folder: false, files: [f] }); continue; }
+    const name = f.path.slice(0, slash);
+    if (!folders.has(name)) { const g = { name, folder: true, files: [] }; folders.set(name, g); groups.push(g); }
+    folders.get(name).files.push(f);
+  }
+  return groups;
+}
+
+/** Zeigt die gewählten Dateien mit ✕ an, prüft die Höchstgröße und schaltet „Senden“ frei. */
+function renderPicked() {
+  const has = S.pick.length > 0;
+  $('drop').classList.toggle('compact', has);
+  $('drop-title').textContent = has ? T('Weitere Dateien hinzufügen') : T('Dateien hierher ziehen');
+  const list = $('picked');
+  list.textContent = '';
+  for (const g of pickedGroups()) {
+    const bytes = g.files.reduce((a, f) => a + f.file.size, 0);
+    const row = document.createElement('div');
+    row.className = 'pick-item';
+    const name = document.createElement('span');
+    name.className = 'pname';
+    name.textContent = g.folder ? g.name + '/' : g.name;
+    const size = document.createElement('span');
+    size.className = 'psize';
+    size.textContent = g.folder ? filesLabel(g.files.length) + ' · ' + fmtBytes(bytes) : fmtBytes(bytes);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = '✕';
+    del.title = T('Entfernen');
+    del.onclick = () => { S.pick = S.pick.filter(f => !g.files.includes(f)); renderPicked(); };
+    row.append(name, size, del);
+    list.appendChild(row);
+  }
+  const total = S.pick.reduce((a, f) => a + f.file.size, 0);
+  const tooBig = S.wish.max > 0 && total > S.wish.max;
+  list.hidden = !has;
+  $('pick-sum').hidden = !has;
+  $('pick-sum').textContent = has ? filesLabel(S.pick.length) + ' · ' + fmtBytes(total) : '';
+  $('pick-actions').hidden = !has;
+  $('zip-up-wrap').hidden = S.pick.length < 2;        // ZIP lohnt erst ab zwei Dateien
+  $('btn-send').disabled = !has || tooBig;
+  pickNote(tooBig ? T('Zu groß: {0} – erlaubt sind höchstens {1}.', fmtBytes(total), fmtBytes(S.wish.max)) : '');
+}
+
+/** Bietet die gesammelten Dateien der Gegenseite an – vorher gegen die Höchstgröße des Empfängers geprüft. */
+function sendPicked() {
+  const list = S.pick.slice();
   if (!list.length || S.tx.files.length) return;
   const total = list.reduce((a, f) => a + f.file.size, 0);
-  if (S.wish.max > 0 && total > S.wish.max) {
-    pickNote(T('Zu groß: {0} – erlaubt sind höchstens {1}.', fmtBytes(total), fmtBytes(S.wish.max)));
-    return;
-  }
+  if (S.wish.max > 0 && total > S.wish.max) { renderPicked(); return; }
   pickNote('');
   S.tx.files = list;
   sendManifest();
