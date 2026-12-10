@@ -318,6 +318,10 @@ const EN = new Map([
   ['Schon heruntergeladen', 'Already downloaded'],
   ['Heruntergeladen', 'Downloaded'],
   ['Gesendet', 'Sent'],
+  ['Der Download wurde abgebrochen.', 'The download was cancelled.'],
+  ['Gespeichert in deinen Downloads.', 'Saved to your downloads.'],
+  ['Das ZIP wird direkt in deine Downloads geladen – auch sehr große Dateien.', 'The ZIP goes straight to your downloads – even very large files.'],
+  ['Die Datei wird direkt in deine Downloads geladen – auch sehr große Dateien.', 'The file goes straight to your downloads – even very large files.'],
   ['Du wählst gleich, wo das ZIP gespeichert wird.', 'You\'ll choose where to save the ZIP next.'],
   ['Die Dateien werden nach der Übertragung einzeln gespeichert.', 'The files are saved one by one after the transfer.'],
   ['Alle Dateien wurden als ZIP gespeichert.', 'All files were saved as a ZIP.'],
@@ -446,7 +450,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-14e';
+const PAGE_VERSION = '2026-12-14f';
 
 /** STUN-Server von Google und Cloudflare: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
@@ -486,7 +490,7 @@ const K = new Int32Array([
 
 class Sha256 {
   constructor() {
-    this.h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+    this.h = new Int32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
     this.buf = new Uint8Array(64); this.bufLen = 0; this.len = 0; this.w = new Int32Array(64);
   }
 
@@ -499,34 +503,76 @@ class Sha256 {
       const take = Math.min(64 - this.bufLen, data.length);
       this.buf.set(data.subarray(0, take), this.bufLen);
       this.bufLen += take; i = take;
-      if (this.bufLen === 64) { this.block(this.buf, 0); this.bufLen = 0; }
+      if (this.bufLen === 64) { this.blocks(this.buf, 0, 64); this.bufLen = 0; }
     }
-    // Volle Blöcke direkt verarbeiten, den Rest für später merken.
-    for (; i + 64 <= data.length; i += 64) this.block(data, i);
+    // Volle Blöcke am Stück verarbeiten, den Rest für später merken.
+    const full = (data.length - i) & ~63;
+    if (full > 0) { this.blocks(data, i, i + full); i += full; }
     if (i < data.length) { this.buf.set(data.subarray(i), 0); this.bufLen = data.length - i; }
   }
 
-  /** Verarbeitet einen 64-Byte-Block. */
-  block(d, o) {
+  /**
+   * Verarbeitet alle 64-Byte-Blöcke von start bis end. Schnell, weil der Zustand in lokalen Variablen bleibt
+   * und je acht Runden ausgeschrieben sind (die Variablen tauschen die Rollen, statt umkopiert zu werden).
+   */
+  blocks(d, start, end) {
     const w = this.w, h = this.h;
-    for (let t = 0; t < 16; t++) { const j = o + t * 4; w[t] = (d[j] << 24) | (d[j + 1] << 16) | (d[j + 2] << 8) | d[j + 3]; }
-    for (let t = 16; t < 64; t++) {
-      const x = w[t - 15], y = w[t - 2];
-      const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
-      const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
-      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+    let h0 = h[0], h1 = h[1], h2 = h[2], h3 = h[3], h4 = h[4], h5 = h[5], h6 = h[6], h7 = h[7];
+    for (let o = start; o < end; o += 64) {
+      for (let t = 0, j = o; t < 16; t++, j += 4) w[t] = (d[j] << 24) | (d[j + 1] << 16) | (d[j + 2] << 8) | d[j + 3];
+      for (let t = 16; t < 64; t++) {
+        const x = w[t - 15], y = w[t - 2];
+        w[t] = (((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10))
+          + w[t - 7] + (((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)) + w[t - 16] | 0;
+      }
+      let a = h0, b = h1, c = h2, dd = h3, e = h4, f = h5, g = h6, hh = h7;
+      let t1 = 0;
+      for (let t = 0; t < 64; t += 8) {
+        t1 = hh + (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7)))
+          + (g ^ (e & (f ^ g))) + K[t + 0] + w[t + 0] | 0;
+        dd = dd + t1 | 0;
+        hh = t1 + (((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10)))
+          + ((a & b) | (c & (a | b))) | 0;
+        t1 = g + (((dd >>> 6) | (dd << 26)) ^ ((dd >>> 11) | (dd << 21)) ^ ((dd >>> 25) | (dd << 7)))
+          + (f ^ (dd & (e ^ f))) + K[t + 1] + w[t + 1] | 0;
+        c = c + t1 | 0;
+        g = t1 + (((hh >>> 2) | (hh << 30)) ^ ((hh >>> 13) | (hh << 19)) ^ ((hh >>> 22) | (hh << 10)))
+          + ((hh & a) | (b & (hh | a))) | 0;
+        t1 = f + (((c >>> 6) | (c << 26)) ^ ((c >>> 11) | (c << 21)) ^ ((c >>> 25) | (c << 7)))
+          + (e ^ (c & (dd ^ e))) + K[t + 2] + w[t + 2] | 0;
+        b = b + t1 | 0;
+        f = t1 + (((g >>> 2) | (g << 30)) ^ ((g >>> 13) | (g << 19)) ^ ((g >>> 22) | (g << 10)))
+          + ((g & hh) | (a & (g | hh))) | 0;
+        t1 = e + (((b >>> 6) | (b << 26)) ^ ((b >>> 11) | (b << 21)) ^ ((b >>> 25) | (b << 7)))
+          + (dd ^ (b & (c ^ dd))) + K[t + 3] + w[t + 3] | 0;
+        a = a + t1 | 0;
+        e = t1 + (((f >>> 2) | (f << 30)) ^ ((f >>> 13) | (f << 19)) ^ ((f >>> 22) | (f << 10)))
+          + ((f & g) | (hh & (f | g))) | 0;
+        t1 = dd + (((a >>> 6) | (a << 26)) ^ ((a >>> 11) | (a << 21)) ^ ((a >>> 25) | (a << 7)))
+          + (c ^ (a & (b ^ c))) + K[t + 4] + w[t + 4] | 0;
+        hh = hh + t1 | 0;
+        dd = t1 + (((e >>> 2) | (e << 30)) ^ ((e >>> 13) | (e << 19)) ^ ((e >>> 22) | (e << 10)))
+          + ((e & f) | (g & (e | f))) | 0;
+        t1 = c + (((hh >>> 6) | (hh << 26)) ^ ((hh >>> 11) | (hh << 21)) ^ ((hh >>> 25) | (hh << 7)))
+          + (b ^ (hh & (a ^ b))) + K[t + 5] + w[t + 5] | 0;
+        g = g + t1 | 0;
+        c = t1 + (((dd >>> 2) | (dd << 30)) ^ ((dd >>> 13) | (dd << 19)) ^ ((dd >>> 22) | (dd << 10)))
+          + ((dd & e) | (f & (dd | e))) | 0;
+        t1 = b + (((g >>> 6) | (g << 26)) ^ ((g >>> 11) | (g << 21)) ^ ((g >>> 25) | (g << 7)))
+          + (a ^ (g & (hh ^ a))) + K[t + 6] + w[t + 6] | 0;
+        f = f + t1 | 0;
+        b = t1 + (((c >>> 2) | (c << 30)) ^ ((c >>> 13) | (c << 19)) ^ ((c >>> 22) | (c << 10)))
+          + ((c & dd) | (e & (c | dd))) | 0;
+        t1 = a + (((f >>> 6) | (f << 26)) ^ ((f >>> 11) | (f << 21)) ^ ((f >>> 25) | (f << 7)))
+          + (hh ^ (f & (g ^ hh))) + K[t + 7] + w[t + 7] | 0;
+        e = e + t1 | 0;
+        a = t1 + (((b >>> 2) | (b << 30)) ^ ((b >>> 13) | (b << 19)) ^ ((b >>> 22) | (b << 10)))
+          + ((b & c) | (dd & (b | c))) | 0;
+      }
+      h0 = h0 + a | 0; h1 = h1 + b | 0; h2 = h2 + c | 0; h3 = h3 + dd | 0;
+      h4 = h4 + e | 0; h5 = h5 + f | 0; h6 = h6 + g | 0; h7 = h7 + hh | 0;
     }
-    let a = h[0], b = h[1], c = h[2], dd = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-    for (let t = 0; t < 64; t++) {
-      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const ch = (e & f) ^ (~e & g);
-      const t1 = (hh + S1 + ch + K[t] + w[t]) | 0;
-      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const t2 = (S0 + maj) | 0;
-      hh = g; g = f; f = e; e = (dd + t1) | 0; dd = c; c = b; b = a; a = (t1 + t2) | 0;
-    }
-    h[0] += a; h[1] += b; h[2] += c; h[3] += dd; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    h[0] = h0; h[1] = h1; h[2] = h2; h[3] = h3; h[4] = h4; h[5] = h5; h[6] = h6; h[7] = h7;
   }
 
   /** Schließt die Berechnung ab und liefert die Prüfsumme als Hex-Text. */
@@ -538,9 +584,8 @@ class Sha256 {
     const dv = new DataView(tail.buffer);
     dv.setUint32(tail.length - 8, Math.floor(bits / 0x100000000));
     dv.setUint32(tail.length - 4, bits >>> 0);
-    this.block(tail, 0);
-    if (tail.length === 128) this.block(tail, 64);
-    return Array.from(this.h, x => x.toString(16).padStart(8, '0')).join('');
+    this.blocks(tail, 0, tail.length);
+    return Array.from(this.h, x => (x >>> 0).toString(16).padStart(8, '0')).join('');
   }
 }
 
@@ -714,7 +759,8 @@ const S = {
   resume: { active: false, since: 0, attempt: 0, retry: null },
   pause: { here: false, there: false },                    // angehalten von uns bzw. von der Gegenseite
   prog: { total: 0, done: 0, count: 0, index: 0, name: '', speed: 0, lastBytes: 0, lastTime: 0, interval: null },
-  rx: { files: [], total: 0, mode: 'memory', fileHandle: null, dir: null, cur: null, received: 0, lastAck: 0, bad: false,
+  rx: { files: [], total: 0, mode: 'memory', fileHandle: null, dir: null, sink: null, streamed: false,
+        cur: null, received: 0, lastAck: 0, bad: false,
         saved: [],        // fertige Dateien im Speicher-Modus ({name, path, blob, size, crc}), werden am Ende gespeichert
         zip: false,       // als ein ZIP speichern (vom Absender vorgeschlagen, hier entschieden)
         zipUrl: null,     // fertiges ZIP im Speicher-Modus (wird nur einmal gebaut)
@@ -1362,7 +1408,13 @@ function updateOfferNote() {
   const many = chosen.length > 1, zip = many && $('zip').checked;
   const streams = zip ? !!window.showSaveFilePicker
     : many ? !!window.showDirectoryPicker : !!window.showSaveFilePicker;
-  $('offer-note').textContent = streams
+  // Handy mit Service Worker: direkt in die Downloads (ein ZIP bzw. eine Datei bekannten Typs oder sehr groß).
+  const direct = !streams && STREAM.ok && (zip ? zipStreamSize(chosen) < 0xFFFFFFFF
+    : !many && chosen.length === 1 && (mimeType(chosen[0].path) || chosen[0].size > MEMORY_WARN));
+  $('offer-note').textContent = direct
+    ? (zip ? T('Das ZIP wird direkt in deine Downloads geladen – auch sehr große Dateien.')
+        : T('Die Datei wird direkt in deine Downloads geladen – auch sehr große Dateien.'))
+    : streams
     ? (zip ? T('Du wählst gleich, wo das ZIP gespeichert wird.')
         : many ? T('Du wählst gleich einen Ordner – die Dateien werden direkt dorthin gespeichert.')
         : T('Die Datei wird direkt auf deine Festplatte geschrieben.'))
@@ -1396,13 +1448,23 @@ $('btn-accept').onclick = async () => {
       rx.zipPos = 0; rx.zipEntries = [];
       rx.mode = 'zipfile';
     } else if (rx.zip) {
-      rx.mode = 'memory';
+      // Handy: als ein ZIP direkt in die Downloads streamen (sonst im Speicher sammeln).
+      rx.sink = zipStreamSize(rx.files) < 0xFFFFFFFF
+        ? await StreamSink.open(zipName(rx.files), zipStreamSize(rx.files), 'application/zip') : null;
+      rx.zipPos = 0; rx.zipEntries = [];
+      rx.mode = rx.sink ? 'streamzip' : 'memory';
     } else if (rx.files.length === 1 && window.showSaveFilePicker) {
       rx.fileHandle = await window.showSaveFilePicker({ suggestedName: safeParts(rx.files[0].path).pop() || 'datei' });
       rx.mode = 'file';
     } else if (rx.files.length > 1 && window.showDirectoryPicker) {
       rx.dir = await window.showDirectoryPicker({ mode: 'readwrite' });
       rx.mode = 'dir';
+    } else if (rx.files.length === 1) {
+      // Handy: eine Datei direkt in die Downloads streamen – bei unbekanntem Typ nur, wenn sie sehr groß ist.
+      const f = rx.files[0], type = mimeType(f.path);
+      rx.sink = type || f.size > MEMORY_WARN
+        ? await StreamSink.open(safeParts(f.path).pop() || 'datei', f.size, type || 'application/octet-stream') : null;
+      rx.mode = rx.sink ? 'stream' : 'memory';
     } else {
       rx.mode = 'memory';
     }
@@ -1439,6 +1501,12 @@ async function rxOpen(m) {
     if (!rx.cur || rx.cur.index !== m.i || rx.cur.bytes !== off) throw new Error(T('Fortsetzen nicht möglich'));
     return;
   }
+  // Gestreamter Download wurde wegen einer beschädigten Datei abgebrochen: nichts mehr annehmen.
+  if ((rx.mode === 'stream' || rx.mode === 'streamzip') && !rx.sink) {
+    throw new Error(T('Mindestens eine Datei kam beschädigt an und wurde verworfen.'));
+  }
+  // Gestreamt lässt sich nichts zurücknehmen: Eine angefangene Datei kann nicht neu beginnen.
+  if (rx.sink && rx.cur && rx.cur.bytes > 0) throw new Error(T('Fortsetzen nicht möglich'));
   // Neu beginnen: eine angefangene Fassung dieser Datei verwerfen.
   if (rx.cur) {
     rx.received -= rx.cur.bytes;
@@ -1455,6 +1523,13 @@ async function rxOpen(m) {
     await rx.zw.write({ type: 'write', position: rx.zipPos, data: head });
     await rx.zw.write(name);
     rx.zipPos += head.byteLength + name.length;
+  } else if (rx.mode === 'streamzip') {
+    // Kopf ohne Prüfsumme – die kommt im Nachspann nach den Daten.
+    const name = new TextEncoder().encode(zipPath(f.path));
+    rx.cur.head = rx.zipPos; rx.cur.zipName = name;
+    await rx.sink.write(new Uint8Array(zipHeader(name, 0, 0, true).buffer));
+    await rx.sink.write(name);
+    rx.zipPos += 30 + name.length;
   } else if (rx.mode === 'file') {
     rx.cur.writable = await rx.fileHandle.createWritable();
   } else if (rx.mode === 'dir') {
@@ -1475,6 +1550,9 @@ async function rxChunk(bytes) {
   rx.cur.hash.update(bytes);
   if (rx.mode === 'zipfile') {
     await rx.zw.write(bytes); rx.zipPos += bytes.length; rx.cur.crc = crc32(bytes, rx.cur.crc);
+  } else if (rx.sink) {
+    if (rx.mode === 'streamzip') { rx.cur.crc = crc32(bytes, rx.cur.crc); rx.zipPos += bytes.length; }
+    await rx.sink.write(bytes);
   } else if (rx.cur.writable) await rx.cur.writable.write(bytes);
   else { rx.cur.chunks.push(bytes); rx.cur.crc = crc32(bytes, rx.cur.crc); }
   rx.cur.bytes += bytes.length;
@@ -1499,6 +1577,17 @@ async function rxClose(m) {
     } else {
       // Beschädigt: aus dem ZIP wieder herausnehmen.
       await rx.zw.truncate(cur.head); rx.zipPos = cur.head;
+    }
+  } else if (rx.sink) {
+    if (!ok) {
+      // Beschädigt: Download abbrechen (bereits geschriebene Daten lassen sich nicht zurücknehmen).
+      rx.sink.abort(); rx.sink = null;
+    } else if (rx.mode === 'streamzip') {
+      await rx.sink.write(zipTrailer(cur.crc, cur.bytes));
+      rx.zipEntries.push({ name: cur.zipName, crc: cur.crc, size: cur.bytes, offset: cur.head });
+      rx.zipPos += 16;
+    } else {
+      rx.sink.close(); rx.sink = null; rx.streamed = true;
     }
   } else if (cur.writable) {
     await cur.writable.close();
@@ -1530,10 +1619,15 @@ async function rxDone() {
     // Inhaltsverzeichnis anhängen und das ZIP schließen.
     await rx.zw.write({ type: 'write', position: rx.zipPos, data: zipDirectory(rx.zipEntries, rx.zipPos) });
     await rx.zw.close(); rx.zw = null;
+  } else if (rx.mode === 'streamzip' && rx.sink) {
+    if (rx.bad) { rx.sink.abort(); }
+    else { await rx.sink.write(zipDirectory(rx.zipEntries, rx.zipPos, true)); rx.sink.close(); rx.streamed = true; }
+    rx.sink = null;
   }
   const inMemory = rx.saved.length > 0;
   finish(!rx.bad, rx.bad ? T('Mindestens eine Datei kam beschädigt an und wurde verworfen.')
     : inMemory ? T('Alle Dateien sind angekommen.')
+    : rx.streamed ? T('Gespeichert in deinen Downloads.')
     : rx.mode === 'zipfile' ? T('Alle Dateien wurden als ZIP gespeichert.') : T('Alle Dateien wurden gespeichert.'));
   if (inMemory) saveDownloads();
 }
@@ -1569,22 +1663,33 @@ function download(name, url) {
 // ZIP (mehrere Dateien als ein Download – v. a. fürs Handy)
 // ======================================================================
 
-/** Tabelle für die CRC32-Prüfsumme (wie in jedem ZIP). */
-const CRC_TABLE = (() => {
-  const t = new Int32Array(256);
+/** CRC-32 (ZIP) – „slicing by 8“: acht Tabellen, acht Bytes pro Schritt. */
+const CRC_TABLES = (() => {
+  const t = new Int32Array(256 * 8);
   for (let n = 0; n < 256; n++) {
     let c = n;
     for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
     t[n] = c;
   }
+  for (let n = 0; n < 256; n++) {
+    let c = t[n];
+    for (let k = 1; k < 8; k++) { c = t[c & 0xFF] ^ (c >>> 8); t[k * 256 + n] = c; }
+  }
   return t;
 })();
 
-/** CRC32 fortlaufend: crc32(b, crc32(a)) ergibt dasselbe wie crc32(a + b). */
+/** Rechnet die CRC-32 über weitere Bytes weiter (Start mit crc = 0). */
 function crc32(bytes, crc) {
-  let c = (crc ^ -1) | 0;
-  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
-  return (c ^ -1) >>> 0;
+  const t = CRC_TABLES;
+  let c = ~crc | 0, i = 0;
+  const n = bytes.length, end8 = n - (n & 7);
+  for (; i < end8; i += 8) {
+    const lo = c ^ (bytes[i] | bytes[i + 1] << 8 | bytes[i + 2] << 16 | bytes[i + 3] << 24);
+    c = t[1792 + (lo & 0xFF)] ^ t[1536 + ((lo >>> 8) & 0xFF)] ^ t[1280 + ((lo >>> 16) & 0xFF)] ^ t[1024 + (lo >>> 24)]
+      ^ t[768 + bytes[i + 4]] ^ t[512 + bytes[i + 5]] ^ t[256 + bytes[i + 6]] ^ t[bytes[i + 7]];
+  }
+  for (; i < n; i++) c = t[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return ~c >>> 0;
 }
 
 /** @return true, wenn die Dateien aus dem Speicher als ZIP gespeichert werden (so gewählt und möglich) */
@@ -1633,13 +1738,16 @@ function zipTime() {
   };
 }
 
-/** Kopf vor den Daten einer Datei (local file header, 30 Bytes; danach folgt der Name). */
-function zipHeader(name, crc, size) {
+/**
+ * Kopf vor den Daten einer Datei (local file header, 30 Bytes; danach folgt der Name).
+ * streamed: Prüfsumme und Größe stehen erst im Nachspann nach den Daten (zipTrailer).
+ */
+function zipHeader(name, crc, size, streamed) {
   const { time, date } = zipTime();
   const head = new DataView(new ArrayBuffer(30));
   head.setUint32(0, 0x04034b50, true);    // Kennung
   head.setUint16(4, 20, true);            // benötigte Version 2.0
-  head.setUint16(6, 0x0800, true);        // Namen in UTF-8
+  head.setUint16(6, streamed ? 0x0808 : 0x0800, true);   // Namen in UTF-8 (+ Nachspann)
   head.setUint16(8, 0, true);             // ohne Kompression
   head.setUint16(10, time, true);
   head.setUint16(12, date, true);
@@ -1650,8 +1758,18 @@ function zipHeader(name, crc, size) {
   return head;
 }
 
+/** Nachspann nach den Daten einer gestreamten Datei: Prüfsumme und Größen (data descriptor, 16 Bytes). */
+function zipTrailer(crc, size) {
+  const d = new DataView(new ArrayBuffer(16));
+  d.setUint32(0, 0x08074b50, true);
+  d.setUint32(4, crc, true);
+  d.setUint32(8, size, true);
+  d.setUint32(12, size, true);
+  return new Uint8Array(d.buffer);
+}
+
 /** Inhaltsverzeichnis (central directory) und Abschluss – kommt ans Ende des ZIPs. */
-function zipDirectory(entries, dirOffset) {
+function zipDirectory(entries, dirOffset, streamed) {
   const { time, date } = zipTime();
   const parts = [];
   for (const e of entries) {
@@ -1659,7 +1777,7 @@ function zipDirectory(entries, dirOffset) {
     entry.setUint32(0, 0x02014b50, true);
     entry.setUint16(4, 20, true);
     entry.setUint16(6, 20, true);
-    entry.setUint16(8, 0x0800, true);
+    entry.setUint16(8, streamed ? 0x0808 : 0x0800, true);
     entry.setUint16(12, time, true);
     entry.setUint16(14, date, true);
     entry.setUint32(16, e.crc, true);
@@ -1682,6 +1800,127 @@ function zipDirectory(entries, dirOffset) {
   let o = 0;
   for (const p of parts) { out.set(p, o); o += p.byteLength; }
   return out;
+}
+
+// ======================================================================
+// Großer Download am Handy: direkt in die Downloads (Service Worker, ohne Arbeitsspeicher)
+// ======================================================================
+
+/** Zustand des Service Workers für Downloads: reg = Anmeldung (Promise), ok = bereit. */
+const STREAM = { reg: null, ok: false };
+
+/**
+ * Meldet den Service Worker an. Nur über https (z. B. sspitzi.github.io), nicht über die WLAN-Seite der App.
+ * iOS 18.2 und 18.3 brechen solche Downloads ab (in 18.4 behoben) – dort bleibt es beim Speicher-Weg.
+ */
+function registerStreamWorker() {
+  if (SERVED_BY_APP || !window.isSecureContext || !('serviceWorker' in navigator)) return;
+  if (/OS 18_[23]\D/.test(navigator.userAgent)) return;
+  STREAM.reg = navigator.serviceWorker.register('dt-sw.js', { scope: './dt-dl/' }).catch(() => null);
+  streamWorker().then(sw => { STREAM.ok = !!sw; if (S.offer) updateOfferNote(); });
+}
+
+/** @returns den aktiven Service Worker oder null (wartet höchstens 5 s auf die Aktivierung) */
+async function streamWorker() {
+  const reg = STREAM.reg && await STREAM.reg;
+  if (!reg) return null;
+  if (reg.active) return reg.active;
+  const sw = reg.installing || reg.waiting;
+  if (!sw) return null;
+  return new Promise(res => {
+    const t = setTimeout(() => res(null), 5000);
+    sw.addEventListener('statechange', () => {
+      if (sw.state === 'activated') { clearTimeout(t); res(reg.active || sw); }
+    });
+  });
+}
+
+/** Dateityp nach Endung – iOS bestimmt daraus die Endung der gespeicherten Datei. */
+const MIME = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', heic: 'image/heic', heif: 'image/heif',
+  webp: 'image/webp', mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/x-m4v', mp3: 'audio/mpeg',
+  m4a: 'audio/mp4', wav: 'audio/wav', pdf: 'application/pdf', zip: 'application/zip', txt: 'text/plain',
+  csv: 'text/csv', json: 'application/json', doc: 'application/msword', xls: 'application/vnd.ms-excel',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '7z': 'application/x-7z-compressed', rar: 'application/vnd.rar', apk: 'application/vnd.android.package-archive',
+  dmg: 'application/x-apple-diskimage',
+};
+
+/** @returns den Dateityp oder '' (unbekannt) */
+function mimeType(path) {
+  const ext = (path.split('.').pop() || '').toLowerCase();
+  return path.includes('.') && MIME[ext] || '';
+}
+
+/**
+ * Ein Download, in den die Seite während der Übertragung schreibt. Der Service Worker gibt die Daten an den
+ * Download-Manager des Browsers weiter; die Seite schickt nur, wenn der Browser mehr möchte (Gegendruck).
+ */
+class StreamSink {
+  constructor(port) {
+    this.port = port; this.credit = 0; this.wake = null; this.cancelled = false; this.ready = null;
+    port.onmessage = ev => {
+      const t = ev.data && ev.data.t;
+      if (t === 'ready' && this.ready) this.ready(true);
+      if (t === 'pull') this.credit++;
+      if (t === 'cancel') this.cancelled = true;
+      if (this.wake) { this.wake(); this.wake = null; }
+    };
+  }
+
+  /**
+   * Startet einen Download.
+   * @returns den Download oder null (kein Service Worker – dann bleibt es beim Speicher-Weg)
+   */
+  static async open(name, size, type) {
+    const sw = STREAM.ok && await streamWorker();
+    if (!sw) return null;
+    const channel = new MessageChannel();
+    const sink = new StreamSink(channel.port1);
+    const id = rand(20);
+    const ready = new Promise(res => { sink.ready = res; setTimeout(() => res(false), 3000); });
+    sw.postMessage({ t: 'dl', id, name, size, type }, [channel.port2]);
+    if (!await ready) return null;
+    // Unsichtbarer Rahmen startet den Download – die Seite selbst bleibt offen (Verbindung bleibt).
+    const frame = document.createElement('iframe');
+    frame.hidden = true;
+    frame.src = 'dt-dl/' + id + '/' + encodeURIComponent(name);
+    document.body.appendChild(frame);
+    sink.frame = frame;
+    return sink;
+  }
+
+  /** Schreibt Bytes – wartet, solange der Browser noch nichts Neues abholen möchte. */
+  async write(bytes) {
+    for (let o = 0; o < bytes.length; o += CHUNK) {
+      while (this.credit <= 0) {
+        if (this.cancelled) throw new Error(T('Der Download wurde abgebrochen.'));
+        await new Promise(res => { this.wake = res; });
+      }
+      this.credit--;
+      const part = bytes.slice(o, Math.min(o + CHUNK, bytes.length));   // eigener Puffer zum Übergeben
+      this.port.postMessage({ t: 'data', b: part.buffer }, [part.buffer]);
+    }
+  }
+
+  /** Download fertig. */
+  close() { this.port.postMessage({ t: 'end' }); }
+
+  /** Download abbrechen (z. B. Prüfsumme falsch) – der Browser verwirft die Datei. */
+  abort() { this.port.postMessage({ t: 'abort' }); }
+}
+
+/** Genaue Größe eines gestreamten ZIPs (je Datei Kopf, Daten und Nachspann; am Ende das Verzeichnis). */
+function zipStreamSize(files) {
+  const enc = new TextEncoder();
+  return files.reduce((a, f) => a + 30 + 16 + 46 + 2 * enc.encode(zipPath(f.path)).length + f.size, 22);
+}
+
+/** Name einer Datei im ZIP (sichere Ordnerteile, sonst „datei“). */
+function zipPath(path) {
+  return safeParts(path).join('/') || 'datei';
 }
 
 // ======================================================================
@@ -2043,6 +2282,7 @@ function finish(ok, message, detail) {
   // Offene Schreibvorgänge verwerfen.
   if (S.rx.cur && S.rx.cur.writable) S.rx.cur.writable.abort().catch(() => {});
   if (S.rx.zw) { S.rx.zw.abort().catch(() => {}); S.rx.zw = null; }
+  if (S.rx.sink) { S.rx.sink.abort(); S.rx.sink = null; }
   setTimeout(() => {
     try { if (S.sig) S.sig.close(); } catch {}
     try { if (S.pc) S.pc.close(); } catch {}
@@ -2074,6 +2314,7 @@ window.addEventListener('beforeunload', e => {
 
 (function init() {
   translatePage();
+  registerStreamWorker();
   if (!window.RTCPeerConnection) {
     finish(false, T('Dieser Browser unterstützt keine direkten Verbindungen (WebRTC). Bitte einen aktuellen Browser verwenden.'));
     return;
