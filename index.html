@@ -392,6 +392,8 @@ const EN = new Map([
   ['Die Gegenseite hat die Verbindung nicht angenommen.', 'The other side didn\'t accept the connection.'],
   ['Du hast nur den Code eingegeben – deshalb muss die Gegenseite die Verbindung in ihrer App kurz annehmen.', 'You only entered the code – so the other side has to accept the connection in their app.'],
   ['Die Gegenseite hat die Übertragung abgebrochen.', 'The other side cancelled the transfer.'],
+  ['Sicherheitsprüfung fehlgeschlagen: Die Verbindung ließ sich nicht als sicher bestätigen. Möglicherweise liest jemand mit, oder die Gegenseite hat eine ältere Version. Bitte beide Seiten aktualisieren und einen neuen Link verwenden.',
+    'Security check failed: the connection couldn\'t be confirmed as secure. Someone may be listening in, or the other side has an older version. Please update both sides and use a new link.'],
   ['Alle Dateien wurden übertragen.', 'All files were transferred.'],
   ['Alle Dateien sind angekommen.', 'All files have arrived.'],
   ['Alle Dateien wurden gespeichert.', 'All files were saved.'],
@@ -450,7 +452,7 @@ const SERVED_BY_APP = /*APP*/false;
 const SIGNAL_HOST = '0.peerjs.com';
 
 /** Version dieser Seite – steht in den Fehler-Details, damit veraltete (zwischengespeicherte) Seiten auffallen. */
-const PAGE_VERSION = '2026-12-14f';
+const PAGE_VERSION = '2026-12-15a';
 
 /** STUN-Server von Google und Cloudflare: helfen beim Finden der eigenen öffentlichen Adresse (Rückfall, falls ice.json fehlt). */
 const DEFAULT_ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
@@ -587,6 +589,64 @@ class Sha256 {
     this.blocks(tail, 0, tail.length);
     return Array.from(this.h, x => (x >>> 0).toString(16).padStart(8, '0')).join('');
   }
+}
+
+// ======================================================================
+// Beweis gegen Mitlesen (wie AuthProof in der App)
+// ======================================================================
+
+/**
+ * HMAC-SHA256 (RFC 2104) mit der eigenen Sha256-Klasse – klappt auch ohne https (WLAN-Seite der App),
+ * wo crypto.subtle fehlt.
+ * @returns 64 Hex-Zeichen
+ */
+function hmacHex(secret, message) {
+  const enc = new TextEncoder();
+  let key = enc.encode(secret);
+  if (key.length > 64) key = sha256Bytes(key);
+  const block = new Uint8Array(64); block.set(key);
+  const ipad = block.map(b => b ^ 0x36), opad = block.map(b => b ^ 0x5c);
+  const inner = new Sha256(); inner.update(ipad); inner.update(enc.encode(message));
+  const outer = new Sha256(); outer.update(opad); outer.update(hexToBytes(inner.hex()));
+  return outer.hex();
+}
+
+/** @returns SHA-256 der Bytes als Bytes */
+function sha256Bytes(bytes) { const h = new Sha256(); h.update(bytes); return hexToBytes(h.hex()); }
+
+/** @returns Bytes zu einem Hex-Text */
+function hexToBytes(hex) { return new Uint8Array(hex.match(/../g).map(x => parseInt(x, 16))); }
+
+/** Fingerabdrücke aus einer Sitzungsbeschreibung: kleingeschrieben, sortiert, ohne Doppelte (wie die App). */
+function fingerprints(sdp) {
+  const found = new Set();
+  for (const line of String(sdp || '').split(/\r?\n/)) {
+    const l = line.trim();
+    if (l.slice(0, 14).toLowerCase() === 'a=fingerprint:') {
+      const v = l.slice(14).trim().replace(/\s+/g, ' ').toLowerCase();
+      if (v) found.add(v);
+    }
+  }
+  return [...found].sort().join(',');
+}
+
+/**
+ * Beweis, dass wir den Schlüssel bzw. das Token kennen – gebunden an die Fingerabdrücke beider Seiten.
+ * Sitzt jemand dazwischen, sehen App und Seite andere Fingerabdrücke, und der Beweis passt nicht.
+ * @param purpose 'guest' (wir an die App) oder 'host' (die App an uns)
+ */
+function authProof(secret, purpose, pc) {
+  if (!secret) return '';
+  const guestFp = fingerprints(pc && pc.localDescription && pc.localDescription.sdp);
+  const hostFp = fingerprints(pc && pc.remoteDescription && pc.remoteDescription.sdp);
+  return hmacHex(secret, 'datatransfer-auth-v1|' + purpose + '|' + guestFp + '|' + hostFp);
+}
+
+/** @returns true wenn die App mit unserem Schlüssel bzw. Token bewiesen hat, dass sie wirklich die App ist */
+function hostProofOk(proof, pc) {
+  const p = String(proof || '').toLowerCase();
+  if (p.length !== 64) return false;
+  return [S.key, S.token].some(secret => secret && authProof(secret, 'host', pc) === p);
 }
 
 // ======================================================================
@@ -750,6 +810,8 @@ const S = {
   relayParam: ((location.hash || '').match(/&r=([A-Za-z0-9_-]+)/) || [])[1] || null,
   key: parseKey(location.hash),                             // Schlüssel aus Link/QR-Code (null = Code eingetippt)
   token: null,                                              // von der App nach dem Annehmen (Wiederverbinden ohne Rückfrage)
+  proofNeeded: false,                                       // die App muss beweisen, dass sie Schlüssel bzw. Token kennt
+  hostVerified: false,                                      // … und hat es für diese Verbindung bewiesen
   steps: { server: false, offer: false, answer: false },   // erreichte Schritte (für die Fehler-Details)
   connected: false, finished: false, timer: null,
   ice: DEFAULT_ICE, stage: 'signal', candLocal: new Set(), candRemote: new Set(),
@@ -903,8 +965,10 @@ function setupPeer(onEarlyFail) {
       } else {
         setWait(T('Verbunden'), T('Warte auf die Gegenseite …'));
       }
-      // Als Erstes anmelden: Schlüssel aus dem Link bzw. Token – ohne beides fragt die App ihren Benutzer.
-      send({ t: 'auth', key: S.key || '', token: S.token || '', name: deviceName() });
+      // Als Erstes anmelden: nur mit einem Beweis, dass wir Schlüssel aus dem Link bzw. Token kennen – beides selbst
+      // verlässt das Gerät nie. Ohne beides fragt die App ihren Benutzer.
+      S.proofNeeded = !!(S.key || S.token); S.hostVerified = false;
+      send({ t: 'auth', kp: authProof(S.key, 'guest', pc), tp: authProof(S.token, 'guest', pc), name: deviceName() });
       resolve();
     };
   });
@@ -1237,10 +1301,40 @@ function acceptExtras(rev, pick) {
 // Protokoll: eingehende Nachrichten
 // ======================================================================
 
+/**
+ * Nachricht der Gegenseite, bevor sie bewiesen hat, dass sie unseren Schlüssel bzw. unser Token kennt.
+ * Nur ihre Bestätigung zählt – sonst brechen wir ab, statt Dateien zu zeigen oder hochzuladen.
+ */
+function handleUnverified(m) {
+  switch (m.t) {
+    case 'ok':
+      if (hostProofOk(m.proof, S.pc)) { S.hostVerified = true; return; }
+      return insecure();
+    case 'wait':
+      if (S.key) return insecure();   // Wer unseren Link erstellt hat, kennt den Schlüssel – „annehmen“ ist nie nötig.
+      S.proofNeeded = false;          // nur ein (abgelaufenes) Token: wie ohne Schlüssel, die App muss annehmen
+      return handle(JSON.stringify(m));
+    case 'reject': return finish(false, rejectReason(m.why));
+    case 'cancel': return finish(false, T('Die Gegenseite hat die Übertragung abgebrochen.'));
+    default: return insecure();
+  }
+}
+
+/** Die Gegenseite konnte nicht beweisen, dass sie die App mit unserem Link ist: sofort abbrechen. */
+function insecure() {
+  try { send({ t: 'cancel' }); } catch {}
+  S.resume.active = false;
+  finish(false, T('Sicherheitsprüfung fehlgeschlagen: Die Verbindung ließ sich nicht als sicher bestätigen. '
+    + 'Möglicherweise liest jemand mit, oder die Gegenseite hat eine ältere Version. '
+    + 'Bitte beide Seiten aktualisieren und einen neuen Link verwenden.'));
+}
+
 async function handle(data) {
   if (S.finished) return;
-  if (typeof data !== 'string') return rxChunk(new Uint8Array(data));
+  const unverified = S.proofNeeded && !S.hostVerified;
+  if (typeof data !== 'string') return unverified ? undefined : rxChunk(new Uint8Array(data));
   const m = JSON.parse(data);
+  if (unverified) return handleUnverified(m);
   switch (m.t) {
     case 'wait':   // nur der Code eingetippt (kein Schlüssel): Die App muss die Verbindung erst annehmen
       setWait(T('Warte auf Bestätigung …'),
